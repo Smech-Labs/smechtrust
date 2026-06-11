@@ -34,6 +34,7 @@ pub fn run(opts: &Options) -> io::Result<Outcome> {
     let sources = Sources::prepare(cfg_dir.path(), &paths.source_roots)?;
 
     let store = Store::new(&paths.dest_base);
+    store.sweep_stale_stages()?;
     let stage = store.new_stage()?;
 
     if let Err(e) = extract::run_all(&stage, &sources) {

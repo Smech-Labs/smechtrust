@@ -16,6 +16,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use rustix::fs::{Mode, OFlags};
 
@@ -25,6 +26,11 @@ use crate::digest::StoreId;
 pub const OUTPUTS: &[&str] = &["ca-roots.pem", "certs", "openssl"];
 
 const LIVE: &str = "live";
+const STAGE_PREFIX: &str = ".stage-";
+
+/// Staging dirs older than this are treated as crash leftovers and swept. Kept
+/// well above any real run so a concurrent run's fresh stage is never removed.
+const STALE_STAGE_AGE: Duration = Duration::from_secs(3600);
 
 pub struct Store {
     dest_base: PathBuf,
@@ -47,9 +53,36 @@ impl Store {
     /// Create the dest base (if missing) and a fresh, empty staging dir.
     pub fn new_stage(&self) -> io::Result<PathBuf> {
         std::fs::create_dir_all(&self.dest_base)?;
-        let stage = self.dest_base.join(format!(".stage-{}", uniq()));
+        let stage = self.dest_base.join(format!("{STAGE_PREFIX}{}", uniq()));
         std::fs::create_dir(&stage)?;
         Ok(stage)
+    }
+
+    /// Remove staging dirs left behind by crashed prior runs. Age-gated so a
+    /// concurrent run's fresh stage is never touched.
+    pub fn sweep_stale_stages(&self) -> io::Result<()> {
+        let cutoff = SystemTime::now()
+            .checked_sub(STALE_STAGE_AGE)
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        self.sweep_stages_before(cutoff)
+    }
+
+    fn sweep_stages_before(&self, cutoff: SystemTime) -> io::Result<()> {
+        let rd = match std::fs::read_dir(&self.dest_base) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        for entry in rd {
+            let entry = entry?;
+            if !entry.file_name().to_string_lossy().starts_with(STAGE_PREFIX) {
+                continue;
+            }
+            if entry.metadata()?.modified()? < cutoff {
+                remove_tree(&entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     /// fsync the staged outputs, then move staging into `store-<id>`. If that
@@ -330,6 +363,32 @@ mod tests {
             })
             .count();
         assert_eq!(remaining, 2, "live + keep=1 => two stores remain");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn sweep_removes_stale_stage_keeps_fresh() {
+        let base = scratch("sweep");
+        let store = Store::new(&base);
+        std::fs::create_dir(base.join(".stage-orphan")).unwrap();
+
+        // Cutoff in the future: the existing stage counts as stale and goes.
+        store
+            .sweep_stages_before(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        assert!(!base.join(".stage-orphan").exists());
+
+        // Cutoff at the epoch: a fresh stage is newer, so it is kept.
+        std::fs::create_dir(base.join(".stage-fresh")).unwrap();
+        store.sweep_stages_before(SystemTime::UNIX_EPOCH).unwrap();
+        assert!(base.join(".stage-fresh").exists());
+
+        // A store dir is never mistaken for a stage.
+        make_store(&base, "keep");
+        store
+            .sweep_stages_before(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        assert!(base.join("store-keep").exists());
         std::fs::remove_dir_all(&base).unwrap();
     }
 
