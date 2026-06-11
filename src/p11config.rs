@@ -14,6 +14,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
@@ -41,6 +42,15 @@ impl Sources {
     pub fn prepare(dir: &Path, source_roots: &[PathBuf]) -> io::Result<Sources> {
         let bridged = build_bridge(dir, source_roots)?;
         let module_so = locate_module()?;
+
+        // Everything below is written verbatim into the module config. A newline
+        // would inject a config directive; a `:` would split the path list. Both
+        // can only enter via a hostile TMPDIR or module path, but reject them so
+        // the config is never forgeable.
+        check_config_safe(&module_so)?;
+        for b in &bridged {
+            check_config_safe(b)?;
+        }
         let paths = join_paths(&bridged);
 
         let modules_dir = dir.join("pkcs11").join("modules");
@@ -119,6 +129,23 @@ fn locate_module() -> io::Result<PathBuf> {
         })
 }
 
+/// Reject paths that can't be written safely into the module config: control
+/// bytes (newline ends the value and starts a new directive) and `:` (the
+/// `paths=` list separator).
+fn check_config_safe(p: &Path) -> io::Result<()> {
+    if p.as_os_str()
+        .as_bytes()
+        .iter()
+        .any(|&b| b < 0x20 || b == 0x7f || b == b':')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("path unsafe for p11-kit config: {}", p.display()),
+        ));
+    }
+    Ok(())
+}
+
 /// Join paths with `:` for the `paths=` module arg, preserving non-UTF-8 bytes.
 fn join_paths(roots: &[PathBuf]) -> OsString {
     let mut out = OsString::new();
@@ -162,6 +189,13 @@ mod tests {
         assert_eq!(fs::read_link(&blocklist).unwrap(), root.join(DISTRUSTED).canonicalize().unwrap());
 
         fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn rejects_paths_with_control_chars_or_colon() {
+        assert!(check_config_safe(Path::new("/tmp/ok/sources/0")).is_ok());
+        assert!(check_config_safe(Path::new("/tmp/a\nb")).is_err());
+        assert!(check_config_safe(Path::new("/tmp/a:b")).is_err());
     }
 
     #[test]
