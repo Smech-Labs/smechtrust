@@ -1,0 +1,10 @@
+/target
+Cargo.lock.orig
+*.rs.bk
+
+# cargo-mutants output
+/mutants.out
+/mutants.out.old
+
+# Working notes / scaffolding input, not part of the published crate.
+/CA-TRUST-GENERATOR-PLAN.md

@@ -1,0 +1,375 @@
+//! Store layout and the security-critical atomic swap.
+//!
+//! Layout under `{dest_base}` (`/var/lib/ca-trust`):
+//!   store-<id>/        content-addressed output (ca-roots.pem, certs/, openssl/)
+//!   live -> store-<id> symlink consumers read through
+//!   .stage-<uniq>/     transient staging dir, renamed into store-<id>
+//!   live.tmp-<uniq>    transient symlink, renamed onto live
+//!
+//! Durability: fsync each output file, then the store dir, then the dest base.
+//! Build the new `live` as a temp symlink, fsync the dest dir, then rename it
+//! onto `live`. Rename over an existing symlink is atomic on POSIX, so readers
+//! flip in one step and never see a torn store. Anything that fails before that
+//! rename leaves the old `live` in place.
+
+use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustix::fs::{Mode, OFlags};
+
+use crate::digest::StoreId;
+
+/// The three outputs every store must carry.
+pub const OUTPUTS: &[&str] = &["ca-roots.pem", "certs", "openssl"];
+
+const LIVE: &str = "live";
+
+pub struct Store {
+    dest_base: PathBuf,
+}
+
+pub enum Finalized {
+    /// The store-<id> did not exist before; staging became it.
+    Created,
+    /// A store-<id> with identical content already existed; staging discarded.
+    AlreadyPresent,
+}
+
+impl Store {
+    pub fn new(dest_base: &Path) -> Store {
+        Store {
+            dest_base: dest_base.to_path_buf(),
+        }
+    }
+
+    /// Create the dest base (if missing) and a fresh, empty staging dir.
+    pub fn new_stage(&self) -> io::Result<PathBuf> {
+        std::fs::create_dir_all(&self.dest_base)?;
+        let stage = self.dest_base.join(format!(".stage-{}", uniq()));
+        std::fs::create_dir(&stage)?;
+        Ok(stage)
+    }
+
+    /// fsync the staged outputs, then move staging into `store-<id>`. If that
+    /// store already exists (identical content), discard staging instead.
+    pub fn finalize(&self, stage: &Path, id: &StoreId) -> io::Result<Finalized> {
+        let target = self.store_dir(id);
+
+        if target.exists() {
+            remove_tree(stage)?;
+            return Ok(Finalized::AlreadyPresent);
+        }
+
+        fsync_tree(stage)?;
+        fsync_dir(stage)?;
+        std::fs::rename(stage, &target)?;
+        fsync_dir(&self.dest_base)?;
+
+        Ok(Finalized::Created)
+    }
+
+    /// The symlink target is relative (`store-<id>`) so the store stays
+    /// relocatable under `--root`.
+    pub fn swap_live(&self, id: &StoreId) -> io::Result<()> {
+        let dirfd = self.open_dir_fd()?;
+        let tmp = format!("{LIVE}.tmp-{}", uniq());
+        let target = store_name(id);
+
+        // Clear any stale tmp left by a crashed prior run.
+        let _ = rustix::fs::unlinkat(&dirfd, tmp.as_str(), rustix::fs::AtFlags::empty());
+
+        rustix::fs::symlinkat(target.as_str(), &dirfd, tmp.as_str())?;
+        rustix::fs::fsync(&dirfd)?;
+        rustix::fs::renameat(&dirfd, tmp.as_str(), &dirfd, LIVE)?;
+        rustix::fs::fsync(&dirfd)?;
+        Ok(())
+    }
+
+    /// Resolve the store-id `live` currently points at, if any.
+    pub fn live_id(&self) -> io::Result<Option<StoreId>> {
+        let link = self.dest_base.join(LIVE);
+        match std::fs::read_link(&link) {
+            Ok(target) => Ok(parse_store_name(&target)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// GC `store-*` dirs, retaining the `live` target plus the `keep` most
+    /// recently modified others. Never removes what `live` points at.
+    pub fn gc(&self, keep: usize) -> io::Result<Vec<PathBuf>> {
+        let live = self.live_id()?;
+        let mut others: Vec<(PathBuf, i64)> = Vec::new();
+
+        for entry in std::fs::read_dir(&self.dest_base)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = parse_store_name(Path::new(&name)) else {
+                continue;
+            };
+            if Some(&id) == live.as_ref() {
+                continue;
+            }
+            let mtime = entry.metadata()?.mtime();
+            others.push((entry.path(), mtime));
+        }
+
+        others.sort_by_key(|(_, mtime)| std::cmp::Reverse(*mtime));
+        let mut removed = Vec::new();
+        for (path, _) in others.into_iter().skip(keep) {
+            remove_tree(&path)?;
+            removed.push(path);
+        }
+        Ok(removed)
+    }
+
+    /// Verify `live` resolves to an existing store carrying all three outputs,
+    /// each present and non-empty. Returns the resolved store id on success.
+    pub fn check(&self) -> io::Result<StoreId> {
+        let id = self
+            .live_id()?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "`live` symlink is missing"))?;
+        let dir = self.store_dir(&id);
+        if !dir.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("`live` points at {}, which is not a directory", dir.display()),
+            ));
+        }
+        for output in OUTPUTS {
+            let p = dir.join(output);
+            let meta = std::fs::metadata(&p).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("store is missing output `{output}`"),
+                )
+            })?;
+            let empty = if meta.is_dir() {
+                std::fs::read_dir(&p)?.next().is_none()
+            } else {
+                meta.len() == 0
+            };
+            if empty {
+                return Err(io::Error::other(format!("store output `{output}` is empty")));
+            }
+        }
+        Ok(id)
+    }
+
+    fn store_dir(&self, id: &StoreId) -> PathBuf {
+        self.dest_base.join(store_name(id))
+    }
+
+    fn open_dir_fd(&self) -> io::Result<rustix::fd::OwnedFd> {
+        Ok(rustix::fs::open(
+            &self.dest_base,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    }
+}
+
+fn store_name(id: &StoreId) -> String {
+    format!("store-{id}")
+}
+
+fn parse_store_name(p: &Path) -> Option<StoreId> {
+    p.file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("store-"))
+        .map(|s| s.to_string())
+}
+
+/// fsync every regular file under `dir`. Symlinks are skipped; the following
+/// dir fsync persists the link entries.
+fn fsync_tree(dir: &Path) -> io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = std::fs::symlink_metadata(entry.path())?;
+        if meta.file_type().is_symlink() {
+            continue;
+        } else if meta.is_dir() {
+            fsync_tree(&entry.path())?;
+            fsync_dir(&entry.path())?;
+        } else {
+            fsync_file(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Recursively remove `path`. `trust extract` creates its output directories
+/// read-only (`dr-xr-xr-x`), so `std::fs::remove_dir_all` fails with EACCES on
+/// the entries within; we restore the write bit on each dir before unlinking.
+/// A missing `path` is not an error.
+pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_dir() {
+        // Regular file or symlink (never followed).
+        return std::fs::remove_file(path);
+    }
+    // Need the write bit to unlink entries inside this dir.
+    ensure_writable(path)?;
+    for entry in std::fs::read_dir(path)? {
+        remove_tree(&entry?.path())?;
+    }
+    std::fs::remove_dir(path)
+}
+
+fn ensure_writable(dir: &Path) -> io::Result<()> {
+    let perm = std::fs::metadata(dir)?.permissions();
+    if perm.mode() & 0o200 == 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(perm.mode() | 0o700))?;
+    }
+    Ok(())
+}
+
+fn fsync_file(path: &Path) -> io::Result<()> {
+    let fd = rustix::fs::open(path, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
+    rustix::fs::fsync(&fd)?;
+    Ok(())
+}
+
+fn fsync_dir(path: &Path) -> io::Result<()> {
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    rustix::fs::fsync(&fd)?;
+    Ok(())
+}
+
+/// Process-unique suffix for transient names. Content-addressed store dirs make
+/// this irrelevant to output; it only needs to avoid collisions with concurrent
+/// runs and crash leftovers.
+fn uniq() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{}-{}", std::process::id(), nanos, n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "ca-trust-store-test-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Build a minimal valid store dir under `base` for id, return its id.
+    fn make_store(base: &Path, id: &str) -> StoreId {
+        let dir = base.join(format!("store-{id}"));
+        std::fs::create_dir_all(dir.join("certs")).unwrap();
+        std::fs::create_dir_all(dir.join("openssl")).unwrap();
+        std::fs::write(dir.join("ca-roots.pem"), b"PEM").unwrap();
+        std::fs::write(dir.join("certs/a.0"), b"x").unwrap();
+        std::fs::write(dir.join("openssl/a.0"), b"x").unwrap();
+        id.to_string()
+    }
+
+    #[test]
+    fn swap_over_existing_live_is_atomic_flip() {
+        let base = scratch("swap");
+        let store = Store::new(&base);
+        let a = make_store(&base, "aaa");
+        let b = make_store(&base, "bbb");
+
+        store.swap_live(&a).unwrap();
+        assert_eq!(store.live_id().unwrap().as_deref(), Some("aaa"));
+        // Swap over the existing symlink.
+        store.swap_live(&b).unwrap();
+        assert_eq!(store.live_id().unwrap().as_deref(), Some("bbb"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn gc_keeps_live_and_n_recent() {
+        let base = scratch("gc");
+        let store = Store::new(&base);
+        make_store(&base, "old");
+        make_store(&base, "mid");
+        let live = make_store(&base, "new");
+        store.swap_live(&live).unwrap();
+
+        // keep=1 besides live: live(new) stays, plus the 1 most-recent other.
+        let removed = store.gc(1).unwrap();
+        assert_eq!(removed.len(), 1, "exactly one old store should be GC'd");
+        assert!(
+            !removed[0].exists(),
+            "the reported store must actually be gone: {:?}",
+            removed[0]
+        );
+        assert!(base.join("store-new").exists(), "live target survives GC");
+        // Exactly two store dirs remain on disk: live + the one kept.
+        let remaining = std::fs::read_dir(&base)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("store-")
+            })
+            .count();
+        assert_eq!(remaining, 2, "live + keep=1 => two stores remain");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn remove_tree_on_missing_path_is_ok() {
+        let base = scratch("rm-missing");
+        // Removing a path that does not exist must succeed (used for cleanup of
+        // staging/old stores that may already be gone).
+        assert!(remove_tree(&base.join("does-not-exist")).is_ok());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn check_fails_without_live() {
+        let base = scratch("check-nolive");
+        let store = Store::new(&base);
+        assert!(store.check().is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn check_passes_on_complete_store() {
+        let base = scratch("check-ok");
+        let store = Store::new(&base);
+        let id = make_store(&base, "ccc");
+        store.swap_live(&id).unwrap();
+        assert_eq!(store.check().unwrap(), "ccc");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn check_fails_on_empty_output() {
+        let base = scratch("check-empty");
+        let store = Store::new(&base);
+        let dir = base.join("store-ddd");
+        std::fs::create_dir_all(dir.join("certs")).unwrap();
+        std::fs::create_dir_all(dir.join("openssl")).unwrap();
+        std::fs::write(dir.join("ca-roots.pem"), b"").unwrap(); // empty!
+        store.swap_live(&"ddd".to_string()).unwrap();
+        assert!(store.check().is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}

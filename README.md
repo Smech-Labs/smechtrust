@@ -1,0 +1,73 @@
+# ca-trust
+
+Builds the system's TLS CA trust store. It runs `p11-kit trust extract` over the
+installed CA certificates and updates `/var/lib/ca-trust/live` in one step, so a
+program reading the store never sees a half-written file.
+
+It does no certificate parsing of its own — p11-kit does all of that.
+
+## Build
+
+    cargo build --release
+
+The binary lands at `target/release/ca-trust`.
+
+## Install
+
+    install -Dm755 target/release/ca-trust /usr/bin/ca-trust
+
+Or, when packaging, point your recipe at a release tarball and install the
+single binary to `/usr/bin/ca-trust`.
+
+At runtime it needs p11-kit installed — the `trust` command (`/usr/bin/trust`)
+and the `p11-kit-trust.so` module. Nothing else.
+
+## Usage
+
+    ca-trust generate [--root DIR] [--force] [--dry-run] [--keep N]
+    ca-trust check    [--root DIR] [--strict]
+
+`generate` reads CA certificates from:
+
+    /usr/share/ca-certs/trusted/      certs to trust (shipped)
+    /usr/share/ca-certs/distrusted/   certs to reject (shipped)
+    /etc/ca-certs/trusted/            certs you add
+    /etc/ca-certs/distrusted/         certs you reject
+
+and writes the result under `/var/lib/ca-trust/`. Run it after changing any of
+those directories. Running it twice with no changes does nothing.
+
+`check` exits non-zero if the store is missing or incomplete.
+
+### Options
+
+- `--root DIR` — work under `DIR` instead of `/` (build a store for another
+  filesystem, e.g. an image being assembled).
+- `--force` — rebuild and swap even when nothing changed.
+- `--dry-run` — report what would happen, write nothing.
+- `--keep N` — keep `N` old stores for rollback (default 1).
+- `--strict` (check) — also rebuild and fail if the result differs from what's
+  live, i.e. the store is out of date.
+
+## Output
+
+    /var/lib/ca-trust/live/ca-roots.pem   one file with all trusted certs
+    /var/lib/ca-trust/live/certs/         same certs, one per file (OpenSSL)
+    /var/lib/ca-trust/live/openssl/       certs plus the reject list
+
+`live` is a symlink to the current store. Programs read through it.
+
+## Test
+
+    cargo test                       # unit + integration tests
+    cargo clippy -- -D warnings
+    tests/fixtures/gen-fixtures.sh   # regenerate test certs (needs openssl)
+    tests/repro-gate.sh              # two runs produce identical output
+
+The integration tests need p11-kit's `trust` installed; they skip if it's
+missing. Test certificates are throwaway self-signed certs — never put real CA
+certificates in this repo.
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
