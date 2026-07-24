@@ -1,21 +1,16 @@
-//! Aim p11-kit-trust at our source dirs, independent of how p11-kit was built.
-//! Two parts, both in one private temp dir:
+//! Unprivileged redirect: point p11-kit-trust at our source dirs through a
+//! transient user config, used ONLY when running as a non-root user.
 //!
-//! 1. Source bridge. The on-disk layout uses `trusted/` and `distrusted/`, but
-//!    p11-kit-trust reads `anchors/` and `blocklist/` subdirs (verified against
-//!    0.26.2). We bridge them with a tree of symlinks: name plumbing only, and
-//!    it relocates under `--root`.
-//!
-//! 2. Module config. p11-kit reads `$XDG_CONFIG_HOME/pkcs11/modules/*.module`;
-//!    a file named `p11-kit-trust.module` overrides the system trust module. We
-//!    set its search paths via the `x-init-reserved:` init arg
-//!    (`paths=<dir>:<dir>`).
+//! p11-kit ignores user configuration when the process runs as root, so this
+//! path is never taken as root — there the caller relies on p11-kit's stock
+//! system default (live) or a private mount namespace (`--root`). The source
+//! dirs already carry `anchors/`/`blocklist/` subdirs, so there is no bridge:
+//! we just write a `p11-kit-trust.module` whose `paths=` names them.
 
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 /// Candidate locations for `p11-kit-trust.so`. First existing wins. The module
@@ -27,31 +22,27 @@ const MODULE_CANDIDATES: &[&str] = &[
     "/usr/lib/x86_64-linux-gnu/pkcs11/p11-kit-trust.so",
 ];
 
-// On-disk subdir names, bridged to p11-kit's anchors/blocklist convention.
-const TRUSTED: &str = "trusted";
-const DISTRUSTED: &str = "distrusted";
-const ANCHORS: &str = "anchors";
-const BLOCKLIST: &str = "blocklist";
-
 pub struct Sources {
     config_home: PathBuf,
 }
 
 impl Sources {
-    /// `dir` must be a private, writable temp dir.
-    pub fn prepare(dir: &Path, source_roots: &[PathBuf]) -> io::Result<Sources> {
-        let bridged = build_bridge(dir, source_roots)?;
+    /// `dir` must be a private, writable temp dir. `source_dirs` are absolute
+    /// p11-kit source dirs (each already holding `anchors/`/`blocklist/`);
+    /// non-existent ones are skipped (a missing operator dir is not an error).
+    pub fn prepare(dir: &Path, source_dirs: &[PathBuf]) -> io::Result<Sources> {
         let module_so = locate_module()?;
 
         // Everything below is written verbatim into the module config. A newline
         // would inject a config directive; a `:` would split the path list. Both
-        // can only enter via a hostile TMPDIR or module path, but reject them so
-        // the config is never forgeable.
+        // can only enter via a hostile module path or source dir, but reject
+        // them so the config is never forgeable.
         check_config_safe(&module_so)?;
-        for b in &bridged {
-            check_config_safe(b)?;
+        let present: Vec<PathBuf> = source_dirs.iter().filter(|d| d.is_dir()).cloned().collect();
+        for d in &present {
+            check_config_safe(d)?;
         }
-        let paths = join_paths(&bridged);
+        let paths = join_paths(&present);
 
         let modules_dir = dir.join("pkcs11").join("modules");
         fs::create_dir_all(&modules_dir)?;
@@ -73,38 +64,6 @@ impl Sources {
     pub fn config_home(&self) -> &Path {
         &self.config_home
     }
-}
-
-/// One synthetic dir per source root, with `anchors`/`blocklist` symlinked to
-/// the root's `trusted`/`distrusted`. A root with neither is skipped (a missing
-/// `/etc/ca-certs` is not an error). Returns the dirs to feed to `paths=`.
-fn build_bridge(dir: &Path, source_roots: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
-    let bridge_root = dir.join("sources");
-    let mut out = Vec::new();
-
-    for (i, root) in source_roots.iter().enumerate() {
-        let trusted = root.join(TRUSTED);
-        let distrusted = root.join(DISTRUSTED);
-        let has_trusted = trusted.is_dir();
-        let has_distrusted = distrusted.is_dir();
-        if !has_trusted && !has_distrusted {
-            continue;
-        }
-
-        let syn = bridge_root.join(i.to_string());
-        fs::create_dir_all(&syn)?;
-        // Absolute symlink targets: `--root` may be a relative path, and the
-        // synthetic dir lives elsewhere, so a relative link would dangle.
-        if has_trusted {
-            symlink(trusted.canonicalize()?, syn.join(ANCHORS))?;
-        }
-        if has_distrusted {
-            symlink(distrusted.canonicalize()?, syn.join(BLOCKLIST))?;
-        }
-        out.push(syn);
-    }
-
-    Ok(out)
 }
 
 /// Locate `p11-kit-trust.so`. Prefer `$CA_TRUST_MODULE` (test/override hook),
@@ -169,61 +128,37 @@ mod tests {
     }
 
     #[test]
-    fn bridge_maps_trusted_and_distrusted() {
-        let tmp = std::env::temp_dir().join(format!("ca-trust-bridge-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        let root = tmp.join("usr/share/ca-certs");
-        fs::create_dir_all(root.join(TRUSTED)).unwrap();
-        fs::create_dir_all(root.join(DISTRUSTED)).unwrap();
-        fs::write(root.join(TRUSTED).join("a.crt"), b"x").unwrap();
-
-        let cfg = tmp.join("cfg");
-        fs::create_dir_all(&cfg).unwrap();
-        let bridged = build_bridge(&cfg, std::slice::from_ref(&root)).unwrap();
-
-        assert_eq!(bridged.len(), 1);
-        let anchors = bridged[0].join(ANCHORS);
-        let blocklist = bridged[0].join(BLOCKLIST);
-        assert!(anchors.join("a.crt").exists(), "anchors must reach trusted certs");
-        assert_eq!(fs::read_link(&anchors).unwrap(), root.join(TRUSTED).canonicalize().unwrap());
-        assert_eq!(fs::read_link(&blocklist).unwrap(), root.join(DISTRUSTED).canonicalize().unwrap());
-
-        fs::remove_dir_all(&tmp).unwrap();
-    }
-
-    #[test]
     fn rejects_paths_with_control_chars_or_colon() {
-        assert!(check_config_safe(Path::new("/tmp/ok/sources/0")).is_ok());
+        assert!(check_config_safe(Path::new("/usr/share/pki/ca-trust-source")).is_ok());
         assert!(check_config_safe(Path::new("/tmp/a\nb")).is_err());
         assert!(check_config_safe(Path::new("/tmp/a:b")).is_err());
     }
 
     #[test]
-    fn bridge_includes_root_with_only_one_subdir() {
-        // A root with just `trusted/` (no `distrusted/`) must still be bridged.
-        let tmp = std::env::temp_dir().join(format!("ca-trust-bridge-one-{}", std::process::id()));
+    fn prepare_writes_module_paths_for_present_dirs_only() {
+        let tmp = std::env::temp_dir().join(format!("ca-trust-p11cfg-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
-        let root = tmp.join("etc/ca-certs");
-        fs::create_dir_all(root.join(TRUSTED)).unwrap();
+        let present = tmp.join("src/present");
+        fs::create_dir_all(&present).unwrap();
+        let absent = tmp.join("src/absent"); // never created
         let cfg = tmp.join("cfg");
         fs::create_dir_all(&cfg).unwrap();
 
-        let bridged = build_bridge(&cfg, std::slice::from_ref(&root)).unwrap();
-        assert_eq!(bridged.len(), 1, "root with only trusted/ must be bridged");
-        assert!(bridged[0].join(ANCHORS).exists());
-        assert!(!bridged[0].join(BLOCKLIST).exists(), "no blocklist when no distrusted/");
-        fs::remove_dir_all(&tmp).unwrap();
-    }
+        // A fake module so locate_module succeeds without the real .so.
+        let fake_so = tmp.join("p11-kit-trust.so");
+        fs::write(&fake_so, b"").unwrap();
+        // SAFETY: single-threaded test.
+        unsafe { std::env::set_var("CA_TRUST_MODULE", &fake_so) };
 
-    #[test]
-    fn bridge_skips_root_with_no_subdirs() {
-        let tmp = std::env::temp_dir().join(format!("ca-trust-bridge-skip-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        let absent = tmp.join("etc/ca-certs"); // does not exist
-        let cfg = tmp.join("cfg");
-        fs::create_dir_all(&cfg).unwrap();
-        let bridged = build_bridge(&cfg, &[absent]).unwrap();
-        assert!(bridged.is_empty());
+        Sources::prepare(&cfg, &[present.clone(), absent.clone()]).unwrap();
+        let module = fs::read_to_string(cfg.join("pkcs11/modules/p11-kit-trust.module")).unwrap();
+        assert!(module.contains(&format!("paths={}", present.display())), "{module}");
+        assert!(
+            !module.contains(&absent.display().to_string()),
+            "absent source dir must not appear: {module}"
+        );
+
+        unsafe { std::env::remove_var("CA_TRUST_MODULE") };
         fs::remove_dir_all(&tmp).unwrap();
     }
 }

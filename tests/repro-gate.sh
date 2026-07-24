@@ -21,9 +21,9 @@ work="$(mktemp -d)"
 trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 make_root() { # <root>
-    mkdir -p "$1/usr/share/ca-certs"
-    cp -r "$src/trusted"    "$1/usr/share/ca-certs/trusted"
-    cp -r "$src/distrusted" "$1/usr/share/ca-certs/distrusted"
+    mkdir -p "$1/usr/share/pki/ca-trust-source"
+    cp -r "$src/trusted"    "$1/usr/share/pki/ca-trust-source/anchors"
+    cp -r "$src/distrusted" "$1/usr/share/pki/ca-trust-source/blocklist"
 }
 
 make_root "$work/a"

@@ -25,6 +25,8 @@ USAGE:
 
 COMMANDS:
     generate    Extract anchors via p11-kit and atomically repoint `live`.
+                Requires root for the live system; run unprivileged only with
+                --root pointing at a staged tree you own.
     check       Verify `live` is complete; --strict also checks for staleness.
 
 OPTIONS:

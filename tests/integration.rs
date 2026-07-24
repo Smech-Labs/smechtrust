@@ -33,6 +33,24 @@ fn fixtures_source() -> PathBuf {
         .join("tests/fixtures/source")
 }
 
+/// True if we can create an unprivileged user+mount namespace (needed to
+/// exercise the root `--root` bind path without real root).
+fn userns_available() -> bool {
+    Command::new("unshare")
+        .args(["-Urm", "true"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// True if p11-kit's default source dirs exist on this host to bind over. Absent
+/// on distros that ship certs elsewhere (the very case this tool serves), so the
+/// namespace test skips there rather than failing.
+fn host_default_dirs_bindable() -> bool {
+    Path::new("/usr/share/pki/ca-trust-source").is_dir()
+        && Path::new("/etc/pki/ca-trust/source").is_dir()
+}
+
 /// A scratch dir removed on drop, with the read-only-dir cleanup that
 /// `trust extract` output requires.
 struct Scratch(PathBuf);
@@ -83,13 +101,14 @@ fn remove_tree(path: &Path) -> std::io::Result<()> {
     std::fs::remove_dir(path)
 }
 
-/// Build a `--root` tree: copy fixture trusted/distrusted into
-/// `usr/share/ca-certs`. Returns the root path.
+/// Build a `--root` tree, simulating the distro package laying certs into
+/// p11-kit-trust's native `anchors/`/`blocklist/` layout at its default vendor
+/// source path. Returns the root path.
 fn make_root(scratch: &Scratch) -> PathBuf {
     let root = scratch.path().to_path_buf();
-    let dst = root.join("usr/share/ca-certs");
-    copy_dir(&fixtures_source().join("trusted"), &dst.join("trusted"));
-    copy_dir(&fixtures_source().join("distrusted"), &dst.join("distrusted"));
+    let dst = root.join("usr/share/pki/ca-trust-source");
+    copy_dir(&fixtures_source().join("trusted"), &dst.join("anchors"));
+    copy_dir(&fixtures_source().join("distrusted"), &dst.join("blocklist"));
     root
 }
 
@@ -194,7 +213,7 @@ fn check_passes_then_strict_detects_drift() {
     // Add a distinct source anchor without regenerating; strict must fail.
     std::fs::copy(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/extra/toy-root-c.crt"),
-        root.join("usr/share/ca-certs/trusted/toy-root-c.crt"),
+        root.join("usr/share/pki/ca-trust-source/anchors/toy-root-c.crt"),
     )
     .unwrap();
     // Plain check still passes (store is structurally intact)...
@@ -206,17 +225,85 @@ fn check_passes_then_strict_detects_drift() {
     );
 }
 
+/// The root `--root` path: as root, no user config is consulted; the tool
+/// unshares a private mount namespace and binds the staged source dirs over
+/// p11-kit's host defaults, so stock `trust extract` reads the staged tree.
+/// Faked here with `unshare -Urm` (uid 0 + private mount ns) since the suite
+/// runs unprivileged. The trust bytes are written by the (mapped-root) process,
+/// never a dropped uid.
 #[test]
-fn missing_source_dirs_are_not_an_error() {
+fn root_namespace_binds_staged_sources_over_host_default() {
     skip_unless_trust!();
-    // No anchors/blocklist at all: generate must still succeed (empty trust).
+    if !userns_available() {
+        eprintln!("SKIP: unprivileged user namespaces unavailable");
+        return;
+    }
+    if !host_default_dirs_bindable() {
+        eprintln!("SKIP: host p11-kit default source dirs absent");
+        return;
+    }
+    let scratch = Scratch::new("ns");
+    let root = scratch.path().to_path_buf();
+
+    // Stage the vendor sources with the fixtures; mask the host operator source
+    // with an empty staged one so only our anchors are visible.
+    let vendor = root.join("usr/share/pki/ca-trust-source");
+    copy_dir(&fixtures_source().join("trusted"), &vendor.join("anchors"));
+    copy_dir(&fixtures_source().join("distrusted"), &vendor.join("blocklist"));
+    let operator = root.join("etc/pki/ca-trust/source");
+    std::fs::create_dir_all(operator.join("anchors")).unwrap();
+    std::fs::create_dir_all(operator.join("blocklist")).unwrap();
+
+    let out = Command::new("unshare")
+        .args(["-Urm", BIN, "generate", "--root", root.to_str().unwrap()])
+        .output()
+        .expect("spawn unshare");
+    assert!(
+        out.status.success(),
+        "root/namespace generate failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let live = root.join("var/lib/ca-trust/live");
+    // Exactly the two staged anchors — proving the bind masked the host bundle.
+    assert_eq!(count_certs(&live.join("ca-roots.pem")), 2);
+    let certs = dir_entries(&live.join("certs"));
+    assert!(certs.iter().any(|n| n.contains("Toy_Root_A")), "{certs:?}");
+    assert!(
+        !certs.iter().any(|n| n.contains("Distrusted")),
+        "distrusted CA must not appear in anchors: {certs:?}"
+    );
+
+    // The bind stayed inside the child namespace: host default is untouched.
+    assert_eq!(
+        std::fs::read_dir("/usr/share/pki/ca-trust-source/anchors")
+            .map(|rd| rd.count())
+            .unwrap_or(0),
+        0,
+        "namespace bind must not leak to the host"
+    );
+}
+
+#[test]
+fn empty_sources_fail_and_publish_nothing() {
+    skip_unless_trust!();
+    // No anchors anywhere: an empty extract is the bug signature (misfired
+    // redirect, or genuinely nothing to trust). generate must fail loudly and
+    // never publish a `live` store.
     let scratch = Scratch::new("empty");
     let root = scratch.path().to_path_buf();
     let out = run(&["generate", "--root", root.to_str().unwrap()]);
     assert!(
-        out.status.success(),
-        "generate over empty sources should succeed: {}",
+        !out.status.success(),
+        "generate over empty sources must fail, not publish an empty store"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("incomplete trust store"),
+        "expected a clear refusal: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(root.join("var/lib/ca-trust/live").exists());
+    assert!(
+        !root.join("var/lib/ca-trust/live").exists(),
+        "no live symlink may be published on an empty extract"
+    );
 }

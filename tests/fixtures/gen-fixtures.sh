@@ -5,10 +5,11 @@
 # Mozilla/CA anchors into the test repo. The generated certs are checked in so
 # CI does not depend on openssl; run this only to refresh them.
 #
-# Layout matches the shipped/operator source tree (design doc ca-trust.md):
-#   source/trusted/     -> trusted CA roots   (extracted as anchors)
-#   source/distrusted/  -> distrusted certs   (extracted as reject entries)
-# ca-trust bridges these to p11-kit's anchors/blocklist convention at runtime.
+# The fixtures are the raw cert bag. The tests' make_root() lays them into
+# p11-kit-trust's native anchors/blocklist layout at its default source path,
+# simulating what the distro package does:
+#   source/trusted/     -> .../ca-trust-source/anchors/    (trust anchors)
+#   source/distrusted/  -> .../ca-trust-source/blocklist/  (reject entries)
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

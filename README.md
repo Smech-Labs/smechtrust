@@ -27,15 +27,22 @@ and the `p11-kit-trust.so` module. Nothing else.
     ca-trust generate [--root DIR] [--force] [--dry-run] [--keep N]
     ca-trust check    [--root DIR] [--strict]
 
-`generate` reads CA certificates from:
+`generate` reads CA certificates from p11-kit-trust's own source directories:
 
-    /usr/share/ca-certs/trusted/      certs to trust (shipped)
-    /usr/share/ca-certs/distrusted/   certs to reject (shipped)
-    /etc/ca-certs/trusted/            certs you add
-    /etc/ca-certs/distrusted/         certs you reject
+    /usr/share/pki/ca-trust-source/anchors/     certs to trust (shipped)
+    /usr/share/pki/ca-trust-source/blocklist/   certs to reject (shipped)
+    /etc/pki/ca-trust/source/anchors/           certs you add
+    /etc/pki/ca-trust/source/blocklist/         certs you reject
 
-and writes the result under `/var/lib/ca-trust/`. Run it after changing any of
-those directories. Running it twice with no changes does nothing.
+These are p11-kit's compiled-in defaults, so on a live root system p11-kit finds
+them with no configuration at all. (How a distro populates them — real files, or
+symlinks from its own `ca-certs` package — is up to the package.) `generate`
+writes the result under `/var/lib/ca-trust/`. Run it after changing any of those
+directories; running it twice with no changes does nothing. If no anchors are
+found it fails loudly rather than publishing an empty store.
+
+`generate` **must run as root** on a live system. To build a store for a staged
+tree you own (e.g. an image), run it unprivileged with `--root`.
 
 `check` exits non-zero if the store is missing or incomplete.
 

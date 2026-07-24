@@ -1,13 +1,21 @@
 //! `generate` orchestration. Any failure before `swap_live` leaves the old
 //! `live` untouched; only the swap commits.
+//!
+//! How p11-kit is redirected at our sources is decided here, by privilege:
+//!   - root, live (`--root=/`): stock p11-kit already scans the default dirs.
+//!   - root, `--root`:          private mount namespace binding the staged dirs.
+//!   - non-root, `--root`:      transient user config (p11-kit honours it).
+//!   - non-root, live:          refused — can't build the live store as a user.
+//!
+//! Root never drops privileges, so the trust bytes stay root-owned throughout.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::digest::{self, StoreId};
-use crate::extract;
+use crate::extract::{self, Redirect};
 use crate::p11config::Sources;
-use crate::paths::Paths;
+use crate::paths::{self, Paths};
 use crate::store::Store;
 use crate::tmpdir::TempDir;
 
@@ -30,16 +38,38 @@ pub enum Outcome {
 pub fn run(opts: &Options) -> io::Result<Outcome> {
     let paths = Paths::resolve(&opts.root);
 
-    let cfg_dir = TempDir::new("ca-trust-p11cfg")?;
-    let sources = Sources::prepare(cfg_dir.path(), &paths.source_roots)?;
+    // Decide the redirect up front; the TempDir (user-config case only) must
+    // outlive the extraction, so keep it bound for the whole function.
+    let _cfg_guard;
+    let redirect = match choose_redirect(&opts.root)? {
+        Chosen::SystemDefault => Redirect::SystemDefault,
+        Chosen::Namespace(binds) => Redirect::Namespace(binds),
+        Chosen::UserConfig(cfg) => {
+            let sources = Sources::prepare(cfg.path(), &paths.source_roots)?;
+            let home = sources.config_home().to_path_buf();
+            _cfg_guard = cfg;
+            Redirect::UserConfig(home)
+        }
+    };
 
     let store = Store::new(&paths.dest_base);
     store.sweep_stale_stages()?;
     let stage = store.new_stage()?;
 
-    if let Err(e) = extract::run_all(&stage, &sources) {
+    if let Err(e) = extract::run_all(&stage, &redirect) {
         let _ = crate::store::remove_tree(&stage);
         return Err(e);
+    }
+
+    // Refuse to publish an incomplete/empty store — the signature of a misfired
+    // redirect or genuinely nothing to trust. This gate runs before finalize
+    // and swap, so `--force` cannot push an empty store live.
+    if let Err(e) = crate::store::verify_complete(&stage) {
+        let _ = crate::store::remove_tree(&stage);
+        return Err(io::Error::new(
+            e.kind(),
+            format!("refusing to publish an incomplete trust store: {e}"),
+        ));
     }
 
     let id = digest::tree_id(&stage)?;
@@ -62,4 +92,55 @@ pub fn run(opts: &Options) -> io::Result<Outcome> {
     store.swap_live(&id)?;
     store.gc(opts.keep)?;
     Ok(Outcome::Swapped { id, newly_built })
+}
+
+enum Chosen {
+    SystemDefault,
+    Namespace(Vec<(PathBuf, PathBuf)>),
+    UserConfig(TempDir),
+}
+
+/// Pick the redirect mechanism from privilege and `--root`. The four cases are
+/// the ones documented at the top of this module. `getuid` (not `geteuid`)
+/// mirrors p11-kit's own "am I root?" gate, so our choice matches whether it
+/// will honour user config.
+fn choose_redirect(root: &Path) -> io::Result<Chosen> {
+    let is_root = rustix::process::getuid().is_root();
+    let live = root == Path::new("/");
+
+    match (is_root, live) {
+        (true, true) => Ok(Chosen::SystemDefault),
+        (true, false) => Ok(Chosen::Namespace(namespace_binds(root)?)),
+        (false, true) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "must run as root to build the live trust store; \
+             pass --root <dir> to build a staged tree unprivileged",
+        )),
+        (false, false) => Ok(Chosen::UserConfig(TempDir::new("ca-trust-p11cfg")?)),
+    }
+}
+
+/// Bind pairs for the root `--root` namespace: each staged source dir that
+/// exists, over its host default mountpoint. A staged dir absent from the tree
+/// is skipped (e.g. no operator certs); if it is present but the host lacks the
+/// mountpoint to bind over, fail loudly rather than silently drop the anchors.
+fn namespace_binds(root: &Path) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    let mut binds = Vec::new();
+    for (staged, target) in paths::bind_pairs(root) {
+        if !staged.is_dir() {
+            continue;
+        }
+        if !target.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "staged sources at {} but no host mountpoint {} to bind over",
+                    staged.display(),
+                    target.display()
+                ),
+            ));
+        }
+        binds.push((staged.canonicalize()?, target));
+    }
+    Ok(binds)
 }

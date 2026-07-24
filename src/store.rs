@@ -171,23 +171,7 @@ impl Store {
                 format!("`live` points at {}, which is not a directory", dir.display()),
             ));
         }
-        for output in OUTPUTS {
-            let p = dir.join(output);
-            let meta = std::fs::metadata(&p).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("store is missing output `{output}`"),
-                )
-            })?;
-            let empty = if meta.is_dir() {
-                std::fs::read_dir(&p)?.next().is_none()
-            } else {
-                meta.len() == 0
-            };
-            if empty {
-                return Err(io::Error::other(format!("store output `{output}` is empty")));
-            }
-        }
+        verify_complete(&dir)?;
         Ok(id)
     }
 
@@ -202,6 +186,31 @@ impl Store {
             Mode::empty(),
         )?)
     }
+}
+
+/// Verify a store tree carries all three outputs, each present and non-empty.
+/// Used both to validate `live` and to gate a freshly built stage before it is
+/// finalized: an empty extract (misfired redirect, or nothing to trust) must
+/// never be published.
+pub fn verify_complete(dir: &Path) -> io::Result<()> {
+    for output in OUTPUTS {
+        let p = dir.join(output);
+        let meta = std::fs::metadata(&p).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("store is missing output `{output}`"),
+            )
+        })?;
+        let empty = if meta.is_dir() {
+            std::fs::read_dir(&p)?.next().is_none()
+        } else {
+            meta.len() == 0
+        };
+        if empty {
+            return Err(io::Error::other(format!("store output `{output}` is empty")));
+        }
+    }
+    Ok(())
 }
 
 fn store_name(id: &StoreId) -> String {
