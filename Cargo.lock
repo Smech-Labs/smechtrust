@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "ca-trust"
-version = "1.1.0"
+version = "1.2.1"
 dependencies = [
  "lexopt",
  "rustix",
