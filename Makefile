@@ -3,6 +3,13 @@ VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 DISTDIR := $(NAME)-$(VERSION)
 TARBALL := $(DISTDIR).tar.gz
 
+PREFIX  ?= /usr
+BINDIR  ?= $(PREFIX)/bin
+MANDIR  ?= $(PREFIX)/share/man
+DOCDIR  ?= $(PREFIX)/share/doc/$(NAME)
+
+INSTALL ?= install
+
 # Only needed to *regenerate* man pages, never to build or install them.
 MD2MAN       ?= pandoc
 # -smart: this tree is ASCII, so `--` must stay two hyphens and an apostrophe
@@ -16,7 +23,7 @@ MANPAGES := man/$(NAME).8
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
 export SOURCE_DATE_EPOCH
 
-.PHONY: build test man man-check man-read dist distcheck clean
+.PHONY: build test man man-check man-read install dist distcheck clean
 
 build:
 	cargo build --release --locked
@@ -64,7 +71,22 @@ man-check:
 man-read:
 	@for p in $(MANPAGES); do man -l $$p || exit 1; done
 
+# --- install ----------------------------------------------------------------
+
+install: build
+	$(INSTALL) -D -m 0755 target/release/$(NAME) $(DESTDIR)$(BINDIR)/$(NAME)
+	@for f in $(MANPAGES); do \
+		sec=$${f##*.}; \
+		$(INSTALL) -D -m 0644 "$$f" \
+			$(DESTDIR)$(MANDIR)/man$$sec/$${f#man/} || exit 1; \
+	done
+	$(INSTALL) -D -m 0644 README.md $(DESTDIR)$(DOCDIR)/README.md
+	$(INSTALL) -D -m 0644 LICENSE $(DESTDIR)$(DOCDIR)/LICENSE
+
+# --- dist -------------------------------------------------------------------
+
 # Source tarball with every dependency vendored, so it builds with no network.
+# Makefile and man/ ride along so a packager can `make install` from it.
 dist: test
 	rm -rf vendor .cargo $(TARBALL)
 	mkdir -p .cargo
@@ -74,7 +96,7 @@ dist: test
 	    --mtime="@$(SOURCE_DATE_EPOCH)" \
 	    --owner=0 --group=0 --numeric-owner \
 	    --transform 's,^,$(DISTDIR)/,' \
-	    -cf - Cargo.toml Cargo.lock src tests README.md LICENSE SECURITY.md .cargo vendor \
+	    -cf - Cargo.toml Cargo.lock Makefile src tests man README.md LICENSE SECURITY.md .cargo vendor \
 	  | gzip -n > $(TARBALL)
 	sha256sum $(TARBALL)
 
