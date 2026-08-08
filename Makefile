@@ -3,18 +3,66 @@ VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 DISTDIR := $(NAME)-$(VERSION)
 TARBALL := $(DISTDIR).tar.gz
 
+# Only needed to *regenerate* man pages, never to build or install them.
+MD2MAN       ?= pandoc
+# -smart: this tree is ASCII, so `--` must stay two hyphens and an apostrophe
+# must stay an apostrophe, not become an en dash and a right single quote.
+MD2MAN_FLAGS ?= -s -t man -f markdown-smart
+
+MANPAGES := man/$(NAME).8
+
 # Reproducible builds: pin the tarball timestamp to the last commit unless the
 # caller overrides it.
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
 export SOURCE_DATE_EPOCH
 
-.PHONY: build test dist distcheck clean
+.PHONY: build test man man-check man-read dist distcheck clean
 
 build:
 	cargo build --release --locked
 
 test:
 	cargo test --locked
+
+# --- man pages --------------------------------------------------------------
+#
+# Authored in markdown, and the rendered roff is committed alongside it. So
+# building, testing and packaging need no markdown converter at all -- only
+# whoever edits a page does, and only then.
+#
+#   pandoc      correct, but 200MB of Haskell for one file
+#   go-md2man   correct, 3MB of Go            make man MD2MAN=go-md2man
+
+man:
+	@command -v $(MD2MAN) >/dev/null 2>&1 || { \
+		echo "$(MD2MAN) not found. It is only needed to regenerate man pages;" >&2; \
+		echo "the rendered pages are committed, so builds do not require it." >&2; \
+		exit 1; }
+	@for p in $(MANPAGES); do \
+		echo "$(MD2MAN) $$p.md -> $$p"; \
+		if [ "$(MD2MAN)" = "go-md2man" ]; then \
+			$(MD2MAN) -in $$p.md -out $$p || exit 1; \
+		else \
+			$(MD2MAN) $(MD2MAN_FLAGS) $$p.md -o $$p || exit 1; \
+		fi; \
+	done
+
+# Fail if the committed roff no longer matches the markdown it came from --
+# the failure mode of committing generated files is forgetting to regenerate.
+man-check:
+	@command -v $(MD2MAN) >/dev/null 2>&1 || { echo "skipping: $(MD2MAN) not found"; exit 0; }
+	@tmp=$$(mktemp -d) || exit 1; \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	for p in $(MANPAGES); do \
+		$(MD2MAN) $(MD2MAN_FLAGS) $$p.md -o "$$tmp/$$(basename $$p)" || exit 1; \
+		diff -u "$$p" "$$tmp/$$(basename $$p)" || { \
+			echo "$$p is stale; run: make man" >&2; exit 1; }; \
+	done; \
+	echo "man pages are in sync with their markdown"
+
+# Read them before shipping them.
+man-read:
+	@for p in $(MANPAGES); do man -l $$p || exit 1; done
 
 # Source tarball with every dependency vendored, so it builds with no network.
 dist: test
