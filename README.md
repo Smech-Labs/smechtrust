@@ -14,10 +14,11 @@ The binary lands at `target/release/ca-trust`.
 
 ## Install
 
-    install -Dm755 target/release/ca-trust /usr/bin/ca-trust
+    make install
 
-Or, when packaging, point your recipe at a release tarball and install the
-single binary to `/usr/bin/ca-trust`.
+Honours `DESTDIR` and `PREFIX`, and installs the binary, `ca-trust(8)` and the
+docs. When packaging, point your recipe at a release tarball and run the same
+target from it — the tarball carries the `Makefile` and the rendered man page.
 
 At runtime it needs p11-kit installed — the `trust` command (`/usr/bin/trust`)
 and the `p11-kit-trust.so` module. Nothing else.
@@ -26,6 +27,8 @@ and the `p11-kit-trust.so` module. Nothing else.
 
     ca-trust generate [--root DIR] [--force] [--dry-run] [--keep N]
     ca-trust check    [--root DIR] [--strict]
+
+See `man ca-trust` for the full reference; what follows is the short version.
 
 `generate` reads CA certificates from p11-kit-trust's own source directories:
 
