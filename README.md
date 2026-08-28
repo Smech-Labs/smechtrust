@@ -6,6 +6,8 @@ program reading the store never sees a half-written file.
 
 It does no certificate parsing of its own -- p11-kit does all of that.
 
+Full design: [docs/DESIGN.md](docs/DESIGN.md).
+
 ## Build
 
     cargo build --release
