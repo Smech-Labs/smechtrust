@@ -16,7 +16,7 @@ ca-trust - build the system TLS CA trust store
 
 `ca-trust check` \[`--root` *DIR*] \[`--strict`]
 
-`ca-trust` \[`-h` | `--help`]
+`ca-trust` \[`-h` | `--help`] \[`-V` | `--version`]
 
 # DESCRIPTION
 
@@ -85,6 +85,10 @@ push through.
 
 `-h`, `--help`
 :   Print usage and exit.
+
+`-V`, `--version`
+:   Print the program name and version and exit. Accepted before or after a
+    subcommand.
 
 # EXIT STATUS
 

@@ -16,6 +16,8 @@ use std::process::ExitCode;
 
 use lexopt::prelude::*;
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 const USAGE: &str = "\
 ca-trust builds the system TLS CA trust store
 
@@ -36,6 +38,8 @@ OPTIONS:
     --keep N    Retain N previous store dirs for rollback (default 1).
     --strict    (check) Recompute output and fail on drift.
     -h, --help  Show this help.
+    -V, --version
+                Print version and exit.
 ";
 
 fn main() -> ExitCode {
@@ -51,6 +55,7 @@ fn main() -> ExitCode {
 enum Command {
     Generate(generate::Options),
     Check(check::Options),
+    Version,
 }
 
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
@@ -63,6 +68,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     };
 
     match cmd {
+        Command::Version => {
+            println!("ca-trust {VERSION}");
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Generate(opts) => {
             let outcome = generate::run(&opts)?;
             report_generate(&outcome);
@@ -113,6 +122,7 @@ fn parse_args() -> Result<Option<Command>, lexopt::Error> {
     let sub = match parser.next()? {
         Some(Value(v)) => v,
         Some(Long("help")) | Some(Short('h')) | None => return Ok(None),
+        Some(Long("version")) | Some(Short('V')) => return Ok(Some(Command::Version)),
         Some(arg) => return Err(arg.unexpected()),
     };
 
@@ -130,6 +140,7 @@ fn parse_args() -> Result<Option<Command>, lexopt::Error> {
             Long("keep") => keep = parser.value()?.parse()?,
             Long("strict") => strict = true,
             Long("help") | Short('h') => return Ok(None),
+            Long("version") | Short('V') => return Ok(Some(Command::Version)),
             other => return Err(other.unexpected()),
         }
     }

@@ -307,3 +307,34 @@ fn empty_sources_fail_and_publish_nothing() {
         "no live symlink may be published on an empty extract"
     );
 }
+
+/// `make version-check` compares the binary's `--version` against the manifest
+/// before it will cut a tag, and it does so by exact string match. Pin the
+/// format here so a well-meaning reword ("ca-trust version 1.2.1") fails in
+/// the suite rather than at release time.
+///
+/// Needs no p11-kit: nothing is extracted.
+#[test]
+fn version_flag_reports_name_and_manifest_version() {
+    let want = format!("ca-trust {}\n", env!("CARGO_PKG_VERSION"));
+    for form in [["--version"], ["-V"]] {
+        let out = Command::new(BIN).args(form).output().expect("run ca-trust");
+        assert!(out.status.success(), "{form:?} exited {:?}", out.status.code());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{form:?}");
+    }
+}
+
+/// The flag is accepted after a subcommand too, so `ca-trust generate -V`
+/// answers rather than starting an extraction as root.
+#[test]
+fn version_flag_is_accepted_after_a_subcommand() {
+    let out = Command::new(BIN)
+        .args(["generate", "--version"])
+        .output()
+        .expect("run ca-trust");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("ca-trust {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
