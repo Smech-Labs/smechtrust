@@ -1,7 +1,7 @@
 NAME    := ca-trust
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-DISTDIR := $(NAME)-$(VERSION)
-TARBALL := $(DISTDIR).tar.gz
+DISTDIR ?= dist
+TARBALL := $(DISTDIR)/$(NAME)-$(VERSION).tar.zst
 
 PREFIX  ?= /usr
 BINDIR  ?= $(PREFIX)/bin
@@ -17,11 +17,6 @@ MD2MAN       ?= pandoc
 MD2MAN_FLAGS ?= -s -t man -f markdown-smart
 
 MANPAGES := man/$(NAME).8
-
-# Reproducible builds: pin the tarball timestamp to the last commit unless the
-# caller overrides it.
-SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
-export SOURCE_DATE_EPOCH
 
 .PHONY: build test man man-check man-read install dist distcheck clean
 
@@ -85,29 +80,32 @@ install: build
 
 # --- dist -------------------------------------------------------------------
 
-# Source tarball with every dependency vendored, so it builds with no network.
-# Makefile and man/ ride along so a packager can `make install` from it.
-dist: test
-	rm -rf vendor .cargo $(TARBALL)
-	mkdir -p .cargo
-	cargo vendor --locked vendor > .cargo/config.toml
-	cargo build --offline --locked
-	tar --sort=name \
-	    --mtime="@$(SOURCE_DATE_EPOCH)" \
-	    --owner=0 --group=0 --numeric-owner \
-	    --transform 's,^,$(DISTDIR)/,' \
-	    -cf - Cargo.toml Cargo.lock Makefile src tests man README.md LICENSE SECURITY.md .cargo vendor \
-	  | gzip -n > $(TARBALL)
-	sha256sum $(TARBALL)
+dist: $(TARBALL)
 
-# Unpack the tarball in a clean dir and build it offline, the way a packager will.
+# git archive, so the tarball is exactly the committed tree and is byte-identical
+# for anyone re-rolling it from the same commit. This is the same tree the forge
+# serves from the tag, which is what packaging actually fetches.
+$(TARBALL): FORCE
+	@git diff --quiet && git diff --cached --quiet \
+		|| echo "warning: tree is dirty; archiving HEAD, not the working tree" >&2
+	@mkdir -p $(DISTDIR)
+	git archive --format=tar --prefix=$(NAME)-$(VERSION)/ HEAD | zstd -19 -T0 -f -o $@
+	cd $(DISTDIR) && sha256sum $(notdir $@) > $(notdir $@).sha256
+	@echo "wrote $@"
+
+# Prove the tarball is self-sufficient: unpack it elsewhere and run the suite.
+# `test` is `cargo test --locked`, so this also fails if the tracked tree is
+# missing its Cargo.lock -- the exact defect that shipped a lockless
+# boot-manager 0.0.4.
 distcheck: dist
-	rm -rf $(DISTDIR)
-	tar xf $(TARBALL)
-	cd $(DISTDIR) && cargo build --offline --locked && cargo test --offline --locked
-	rm -rf $(DISTDIR)
-	@echo "distcheck OK: $(TARBALL) builds and tests offline"
+	@tmp=$$(mktemp -d) || exit 1; \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	tar -C "$$tmp" -xf $(TARBALL) || exit 1; \
+	$(MAKE) -C "$$tmp/$(NAME)-$(VERSION)" test || exit 1; \
+	echo "distcheck ok: $(TARBALL)"
+
+FORCE:
 
 clean:
 	cargo clean
-	rm -rf vendor .cargo $(NAME)-*.tar.gz $(DISTDIR)
+	rm -rf $(DISTDIR)

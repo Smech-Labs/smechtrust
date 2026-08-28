@@ -3,9 +3,7 @@ Cargo.lock.orig
 *.rs.bk
 
 # make dist artifacts
-/vendor
-/.cargo
-/*.tar.gz
+/dist
 
 # cargo-mutants output
 /mutants.out

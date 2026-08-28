@@ -17,8 +17,10 @@ The binary lands at `target/release/ca-trust`.
     make install
 
 Honours `DESTDIR` and `PREFIX`, and installs the binary, `ca-trust(8)` and the
-docs. When packaging, point your recipe at a release tarball and run the same
-target from it — the tarball carries the `Makefile` and the rendered man page.
+docs. Packaging builds from the git tag archive the forge serves, against the
+distribution's own compiled crate packages, so a release carries nothing but
+the tracked tree. `make dist` rolls that same tree locally and `make distcheck`
+proves it builds standalone.
 
 At runtime it needs p11-kit installed — the `trust` command (`/usr/bin/trust`)
 and the `p11-kit-trust.so` module. Nothing else.
