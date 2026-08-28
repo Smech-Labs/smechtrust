@@ -4,7 +4,7 @@ Builds the system's TLS CA trust store. It runs `p11-kit trust extract` over the
 installed CA certificates and updates `/var/lib/ca-trust/live` in one step, so a
 program reading the store never sees a half-written file.
 
-It does no certificate parsing of its own — p11-kit does all of that.
+It does no certificate parsing of its own -- p11-kit does all of that.
 
 ## Build
 
@@ -22,7 +22,7 @@ distribution's own compiled crate packages, so a release carries nothing but
 the tracked tree. `make dist` rolls that same tree locally and `make distcheck`
 proves it builds standalone.
 
-At runtime it needs p11-kit installed — the `trust` command (`/usr/bin/trust`)
+At runtime it needs p11-kit installed -- the `trust` command (`/usr/bin/trust`)
 and the `p11-kit-trust.so` module. Nothing else.
 
 ## Usage
@@ -40,8 +40,8 @@ See `man ca-trust` for the full reference; what follows is the short version.
     /etc/pki/ca-trust/source/blocklist/         certs you reject
 
 These are p11-kit's compiled-in defaults, so on a live root system p11-kit finds
-them with no configuration at all. (How a distro populates them — real files, or
-symlinks from its own `ca-certs` package — is up to the package.) `generate`
+them with no configuration at all. (How a distro populates them -- real files, or
+symlinks from its own `ca-certs` package -- is up to the package.) `generate`
 writes the result under `/var/lib/ca-trust/`. Run it after changing any of those
 directories; running it twice with no changes does nothing. If no anchors are
 found it fails loudly rather than publishing an empty store.
@@ -53,12 +53,12 @@ tree you own (e.g. an image), run it unprivileged with `--root`.
 
 ### Options
 
-- `--root DIR` — work under `DIR` instead of `/` (build a store for another
+- `--root DIR` -- work under `DIR` instead of `/` (build a store for another
   filesystem, e.g. an image being assembled).
-- `--force` — rebuild and swap even when nothing changed.
-- `--dry-run` — report what would happen, write nothing.
-- `--keep N` — keep `N` old stores for rollback (default 1).
-- `--strict` (check) — also rebuild and fail if the result differs from what's
+- `--force` -- rebuild and swap even when nothing changed.
+- `--dry-run` -- report what would happen, write nothing.
+- `--keep N` -- keep `N` old stores for rollback (default 1).
+- `--strict` (check) -- also rebuild and fail if the result differs from what's
   live, i.e. the store is out of date.
 
 ## Output
@@ -77,9 +77,9 @@ tree you own (e.g. an image), run it unprivileged with `--root`.
     tests/repro-gate.sh              # two runs produce identical output
 
 The integration tests need p11-kit's `trust` installed; they skip if it's
-missing. Test certificates are throwaway self-signed certs — never put real CA
+missing. Test certificates are throwaway self-signed certs -- never put real CA
 certificates in this repo.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [COPYING](COPYING).

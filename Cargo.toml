@@ -5,7 +5,9 @@ edition = "2021"
 rust-version = "1.74"
 description = "Atomic orchestrator that consolidates per-CA anchors into a TLS trust store via p11-kit"
 license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
 readme = "README.md"
+publish = false
 
 [[bin]]
 name = "ca-trust"
@@ -21,6 +23,8 @@ rustix = { version = "1", features = ["fs", "process", "thread", "mount"] }
 lexopt = "0.3"
 
 [profile.release]
-# Reproducibility: deterministic, no debug paths baked in.
+# Reproducibility and size: no debug paths baked in, one codegen unit.
+lto = "fat"
+codegen-units = 1
 panic = "abort"
 strip = true

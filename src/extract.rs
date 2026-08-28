@@ -4,7 +4,7 @@
 //!
 //! How p11-kit is pointed at our sources depends on privilege (see [`Redirect`],
 //! decided in `generate`). The trust output is always written by the current
-//! process's uid — root never drops privileges — so the trust bytes stay
+//! process's uid -- root never drops privileges -- so the trust bytes stay
 //! root-owned end to end on a live system.
 
 use std::ffi::CString;

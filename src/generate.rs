@@ -5,7 +5,7 @@
 //!   - root, live (`--root=/`): stock p11-kit already scans the default dirs.
 //!   - root, `--root`:          private mount namespace binding the staged dirs.
 //!   - non-root, `--root`:      transient user config (p11-kit honours it).
-//!   - non-root, live:          refused — can't build the live store as a user.
+//!   - non-root, live:          refused -- can't build the live store as a user.
 //!
 //! Root never drops privileges, so the trust bytes stay root-owned throughout.
 
@@ -61,7 +61,7 @@ pub fn run(opts: &Options) -> io::Result<Outcome> {
         return Err(e);
     }
 
-    // Refuse to publish an incomplete/empty store — the signature of a misfired
+    // Refuse to publish an incomplete/empty store -- the signature of a misfired
     // redirect or genuinely nothing to trust. This gate runs before finalize
     // and swap, so `--force` cannot push an empty store live.
     if let Err(e) = crate::store::verify_complete(&stage) {

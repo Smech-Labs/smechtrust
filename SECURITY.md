@@ -1,7 +1,7 @@
 # Security policy
 
 `ca-trust` builds the system TLS CA trust store. A defect here can cause a
-program to trust a CA it should not, or to reject a valid one — so security
+program to trust a CA it should not, or to reject a valid one -- so security
 reports are taken seriously.
 
 ## Reporting a vulnerability
@@ -26,6 +26,6 @@ In scope:
 
 Out of scope:
 
-- Bugs in p11-kit itself — `ca-trust` only orchestrates `trust extract` and
+- Bugs in p11-kit itself -- `ca-trust` only orchestrates `trust extract` and
   does no certificate parsing. Report those upstream to p11-kit.
 - The contents of the Mozilla CA set or which CAs are trusted.

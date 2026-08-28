@@ -265,7 +265,7 @@ fn root_namespace_binds_staged_sources_over_host_default() {
     );
 
     let live = root.join("var/lib/ca-trust/live");
-    // Exactly the two staged anchors — proving the bind masked the host bundle.
+    // Exactly the two staged anchors -- proving the bind masked the host bundle.
     assert_eq!(count_certs(&live.join("ca-roots.pem")), 2);
     let certs = dir_entries(&live.join("certs"));
     assert!(certs.iter().any(|n| n.contains("Toy_Root_A")), "{certs:?}");
