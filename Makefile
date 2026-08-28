@@ -1,5 +1,5 @@
 NAME    := ca-trust
-VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 DISTDIR ?= dist
 TARBALL := $(DISTDIR)/$(NAME)-$(VERSION).tar.zst
 
@@ -8,6 +8,7 @@ BINDIR  ?= $(PREFIX)/bin
 MANDIR  ?= $(PREFIX)/share/man
 DOCDIR  ?= $(PREFIX)/share/doc/$(NAME)
 
+CARGO   ?= cargo
 INSTALL ?= install
 
 # Only needed to *regenerate* man pages, never to build or install them.
@@ -18,13 +19,21 @@ MD2MAN_FLAGS ?= -s -t man -f markdown-smart
 
 MANPAGES := man/$(NAME).8
 
-.PHONY: build test man man-check man-read install dist distcheck clean
+.PHONY: all build test clippy clean install man man-check man-read \
+        version version-check bump tag dist distcheck help
+
+all: build
 
 build:
-	cargo build --release --locked
+	$(CARGO) build --release --locked
 
 test:
-	cargo test --locked
+	$(CARGO) test --locked
+
+# No fmt target: this tree is hand-formatted, so `cargo fmt --check` would
+# fail on every file. Adopting rustfmt is a reformat-the-world decision.
+clippy:
+	$(CARGO) clippy --locked --all-targets -- -D warnings
 
 # --- man pages --------------------------------------------------------------
 #
@@ -78,6 +87,53 @@ install: build
 	$(INSTALL) -D -m 0644 README.md $(DESTDIR)$(DOCDIR)/README.md
 	$(INSTALL) -D -m 0644 LICENSE $(DESTDIR)$(DOCDIR)/LICENSE
 
+# --- release ----------------------------------------------------------------
+
+version:
+	@echo $(VERSION)
+
+# The 0.0.2 boot-manager release shipped a manifest whose package still pinned
+# the previous version, so the binary and the tag disagreed. Cutting a tag goes
+# through the built binary now and refuses when they differ.
+version-check: build
+	@got=$$(./target/release/$(NAME) --version); \
+	want="$(NAME) $(VERSION)"; \
+	if [ "$$got" != "$$want" ]; then \
+		echo "version mismatch: manifest says '$$want', binary says '$$got'" >&2; \
+		exit 1; \
+	fi; \
+	echo "$$got"
+
+# make bump NEW=x.y.z -- edit the version and commit it. Tag after.
+#
+# Cargo.lock carries the version too, and it is tracked because it is what
+# rust_plan reads to compute the lock closure. Bumping only Cargo.toml leaves
+# the lock a version behind, and every --locked build then refuses to run --
+# including distcheck, so the breakage would surface at release time. `cargo
+# metadata` re-resolves and rewrites the lock without compiling anything.
+bump:
+	@test -n "$(NEW)" || { echo "usage: make bump NEW=<version>" >&2; exit 1; }
+	@git diff --quiet -- Cargo.toml Cargo.lock \
+		|| { echo "Cargo.toml or Cargo.lock has uncommitted changes" >&2; exit 1; }
+	sed -i 's/^version = "$(VERSION)"$$/version = "$(NEW)"/' Cargo.toml
+	$(CARGO) metadata --format-version 1 --offline >/dev/null
+	$(MAKE) --no-print-directory version | grep -qx '$(NEW)' \
+		|| { echo "bump did not take; check Cargo.toml" >&2; exit 1; }
+	git commit -m "release: $(NEW)" Cargo.toml Cargo.lock
+	@echo "now: make test && make tag"
+
+# Tags are the bare version, no `v` prefix. That string is not cosmetic: the
+# packaging recipe fetches <forge>/archive/<tag>.tar.gz, so the tag name is
+# half the source URL.
+tag: version-check
+	@git diff --quiet && git diff --cached --quiet \
+		|| { echo "working tree is dirty; commit first" >&2; exit 1; }
+	@if git rev-parse -q --verify refs/tags/$(VERSION) >/dev/null; then \
+		echo "tag $(VERSION) already exists" >&2; exit 1; \
+	fi
+	git tag -a $(VERSION) -m "release: $(VERSION)"
+	@echo "tagged $(VERSION); next: make dist"
+
 # --- dist -------------------------------------------------------------------
 
 dist: $(TARBALL)
@@ -109,3 +165,21 @@ FORCE:
 clean:
 	cargo clean
 	rm -rf $(DISTDIR)
+
+help:
+	@echo "ca-trust $(VERSION)"
+	@echo
+	@echo "  build          cargo build --release --locked"
+	@echo "  test           cargo test --locked"
+	@echo "  clippy         lint, warnings as errors"
+	@echo "  install        DESTDIR/PREFIX install: binary, man page, docs"
+	@echo "  man            regenerate man pages from markdown (maintainer only)"
+	@echo "  man-check      fail if the committed roff is stale"
+	@echo "  man-read       page through each rendered page"
+	@echo "  version        print the manifest version"
+	@echo "  version-check  assert the built binary agrees with the manifest"
+	@echo "  bump NEW=x.y.z bump the version and commit it, lock included"
+	@echo "  tag            annotated tag $(VERSION), clean tree only"
+	@echo "  dist           $(TARBALL) + .sha256"
+	@echo "  distcheck      unpack the tarball elsewhere and run the suite"
+	@echo "  clean          cargo clean, remove $(DISTDIR)/"
