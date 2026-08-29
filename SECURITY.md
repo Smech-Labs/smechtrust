@@ -6,9 +6,13 @@ reports are taken seriously.
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately rather than opening a public
-issue. Use GitHub's "Report a vulnerability" (Security advisories) on this
-repository, or email the maintainers.
+Please report suspected vulnerabilities privately, by email, to
+Auke Kok <sofar@foo-projects.org>.
+
+Not through the issue tracker. This project is hosted on a Forgejo instance
+at code.foo-projects.org, and Forgejo has no private reporting channel: there
+is no advisory workflow and no confidential issues, so an issue is
+world-readable from the moment it is filed. Email is the only private route.
 
 Include what you need to reproduce it: the command, the input certificates (or
 a minimal stand-in), and what went wrong. We aim to acknowledge within a few
