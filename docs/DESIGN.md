@@ -72,6 +72,26 @@ Staging directories older than an hour are treated as crash leftovers and
 swept. The threshold sits well above any real run so a concurrent run's fresh
 stage is never removed.
 
+### Store permissions
+
+`trust extract` writes its output directories `dr-xr-xr-x` and its files
+`-r--r--r--`, and those modes used to reach the published store verbatim. A
+directory without the write bit cannot have its entries unlinked, so any
+consumer removing a tree that carried the store hit `EACCES` partway through
+a plain `remove_dir_all`. Root never sees it, because `CAP_DAC_OVERRIDE`
+unlinks through a mode-0555 directory regardless, so it surfaced only on the
+unprivileged `--root` path, which is exactly the image-compose path, and there
+the modes protected nothing: the whole staged tree already belongs to the
+composing user.
+
+`finalize` therefore normalizes the staged tree to `0755`/`0644` before the
+fsync, so what gets published is ordinary and no consumer needs to know to
+restore a write bit first. Symlinks are skipped rather than followed: the
+store is mostly `<hash>.0` links, and a dangling one would fail the `chmod`
+with `ENOENT`. Modes are not part of the store id, which covers path, content
+and symlink target only, so this changed no id and the reproducibility gate is
+unaffected.
+
 ## 5. Three extractions, one store
 
 `trust extract` is invoked three times into the staging directory:

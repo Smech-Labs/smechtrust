@@ -95,6 +95,7 @@ impl Store {
             return Ok(Finalized::AlreadyPresent);
         }
 
+        normalize_modes(stage)?;
         fsync_tree(stage)?;
         fsync_dir(stage)?;
         std::fs::rename(stage, &target)?;
@@ -272,6 +273,45 @@ fn ensure_writable(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Modes for the published store. `trust extract` leaves its output dirs
+/// `dr-xr-xr-x` and its files `-r--r--r--`, and we used to publish those
+/// verbatim.
+const DIR_MODE: u32 = 0o755;
+const FILE_MODE: u32 = 0o644;
+
+/// Give the staged tree ordinary modes before it becomes a store.
+///
+/// A directory without the write bit cannot have its entries unlinked, so a
+/// `dr-xr-xr-x` store defeats a plain `remove_dir_all` for anyone who later
+/// removes a tree carrying it, and silently wherever that cleanup ignores its
+/// error. Root never notices (`CAP_DAC_OVERRIDE` unlinks through it anyway),
+/// which is why this only ever bites the unprivileged `--root` compose, where
+/// the modes protect nothing: the whole tree already belongs to the composing
+/// user. They are p11-kit's incidental output rather than a
+/// property of the store, so normalize them instead of making every consumer
+/// know to restore the write bit first.
+///
+/// Modes are not part of the store id (`digest` hashes path, content and
+/// symlink target), so this changes no id and the repro gate is unaffected.
+///
+/// Symlinks are skipped, not followed: the store is full of `<hash>.0` links,
+/// `chmod` has no symlink-preserving form here, and a dangling one would fail
+/// with ENOENT and take the whole finalize down. Their targets are regular
+/// files in this same tree, which the walk reaches directly.
+fn normalize_modes(path: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if !meta.is_dir() {
+        return std::fs::set_permissions(path, std::fs::Permissions::from_mode(FILE_MODE));
+    }
+    for entry in std::fs::read_dir(path)? {
+        normalize_modes(&entry?.path())?;
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(DIR_MODE))
+}
+
 fn fsync_file(path: &Path) -> io::Result<()> {
     let fd = rustix::fs::open(path, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
     rustix::fs::fsync(&fd)?;
@@ -438,6 +478,82 @@ mod tests {
         std::fs::write(dir.join("ca-roots.pem"), b"").unwrap(); // empty!
         store.swap_live(&"ddd".to_string()).unwrap();
         assert!(store.check().is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Regression. `trust extract` leaves its output dirs 0555, and a
+    /// directory without the write bit cannot have its entries unlinked, so
+    /// publishing those modes verbatim defeated a plain `remove_dir_all` for
+    /// every consumer that later removed a tree carrying the store, and
+    /// silently wherever the cleanup ignored its error. Found by an image
+    /// compose leaking its whole staging tree.
+    #[test]
+    fn finalize_normalizes_the_read_only_modes_trust_extract_leaves() {
+        if rustix::process::getuid().is_root() {
+            // CAP_DAC_OVERRIDE unlinks through a mode-0555 directory, so the
+            // vacuity guard below cannot hold and the bug is invisible from
+            // here. That is the same reason this only bites an unprivileged
+            // `--root` compose and never a live root run.
+            return;
+        }
+
+        let base = scratch("finalize-modes");
+        let store = Store::new(&base);
+
+        // Prove the modes really do defeat the plain removal, on a throwaway
+        // tree, so the assertion further down is not passing vacuously.
+        let probe = base.join("probe");
+        std::fs::create_dir_all(probe.join("openssl")).unwrap();
+        std::fs::write(probe.join("openssl/f8fc53da.0"), b"a cert").unwrap();
+        std::fs::set_permissions(probe.join("openssl"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(
+            std::fs::remove_dir_all(&probe).is_err(),
+            "0555 must defeat the plain removal, or this test asserts nothing"
+        );
+
+        let stage = store.new_stage().unwrap();
+        std::fs::create_dir(stage.join("openssl")).unwrap();
+        std::fs::write(stage.join("openssl/f8fc53da.0"), b"a cert").unwrap();
+        std::fs::write(stage.join("ca-roots.pem"), b"PEM").unwrap();
+        // Exactly as trust extract leaves them.
+        std::fs::set_permissions(stage.join("openssl/f8fc53da.0"), std::fs::Permissions::from_mode(0o444))
+            .unwrap();
+        std::fs::set_permissions(stage.join("openssl"), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        store.finalize(&stage, &"aaa".to_string()).unwrap();
+        let published = base.join("store-aaa");
+
+        let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(published.clone()), 0o755);
+        assert_eq!(mode(published.join("openssl")), 0o755);
+        assert_eq!(mode(published.join("ca-roots.pem")), 0o644);
+        assert_eq!(mode(published.join("openssl/f8fc53da.0")), 0o644);
+
+        // The point of all of it: what we publish removes cleanly, with no
+        // consumer-side walk restoring the write bit first.
+        std::fs::remove_dir_all(&published).expect("published store removes cleanly");
+
+        remove_tree(&base).unwrap(); // probe still carries its 0555 dir
+    }
+
+    /// The mode walk must not follow symlinks. The store is mostly `<hash>.0`
+    /// links, and a dangling one would make `chmod` fail with ENOENT and take
+    /// the whole finalize down.
+    #[test]
+    fn normalize_leaves_symlinks_alone() {
+        let base = scratch("finalize-symlink");
+        let store = Store::new(&base);
+        let stage = store.new_stage().unwrap();
+        std::fs::write(stage.join("ca-roots.pem"), b"PEM").unwrap();
+        std::os::unix::fs::symlink("nowhere.pem", stage.join("dangling.0")).unwrap();
+
+        store.finalize(&stage, &"bbb".to_string()).unwrap();
+
+        let link = base.join("store-bbb/dangling.0");
+        assert!(
+            std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(),
+            "the symlink must survive finalize untouched"
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 }
