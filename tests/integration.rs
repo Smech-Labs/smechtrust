@@ -131,6 +131,21 @@ fn dir_entries(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// `dir_entries`, sorted, so two readdir calls can be compared. A missing
+/// directory reads as empty rather than panicking, so a host lacking one of
+/// p11-kit's defaults compares consistently before and after.
+fn sorted_entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
 fn count_certs(pem: &Path) -> usize {
     String::from_utf8_lossy(&std::fs::read(pem).unwrap())
         .matches("BEGIN CERTIFICATE")
@@ -254,6 +269,24 @@ fn root_namespace_binds_staged_sources_over_host_default() {
     std::fs::create_dir_all(operator.join("anchors")).unwrap();
     std::fs::create_dir_all(operator.join("blocklist")).unwrap();
 
+    // Snapshot p11-kit's host defaults before the run. The bind lands on these
+    // directories inside the child namespace, so comparing them afterwards is
+    // what proves it stayed there. Compare listings rather than asserting the
+    // directories are empty: a host with a CA bundle of its own installed is
+    // the normal case, and an emptiness check reads that as a leak. These are
+    // the leaf directories because the parents list `anchors` and `blocklist`
+    // whether or not a bind leaked, so only the leaves carry a signal.
+    let host_defaults = [
+        "/usr/share/pki/ca-trust-source/anchors",
+        "/usr/share/pki/ca-trust-source/blocklist",
+        "/etc/pki/ca-trust/source/anchors",
+        "/etc/pki/ca-trust/source/blocklist",
+    ];
+    let before: Vec<Vec<String>> = host_defaults
+        .iter()
+        .map(|d| sorted_entries(Path::new(d)))
+        .collect();
+
     let out = Command::new("unshare")
         .args(["-Urm", BIN, "generate", "--root", root.to_str().unwrap()])
         .output()
@@ -274,14 +307,16 @@ fn root_namespace_binds_staged_sources_over_host_default() {
         "distrusted CA must not appear in anchors: {certs:?}"
     );
 
-    // The bind stayed inside the child namespace: host default is untouched.
-    assert_eq!(
-        std::fs::read_dir("/usr/share/pki/ca-trust-source/anchors")
-            .map(|rd| rd.count())
-            .unwrap_or(0),
-        0,
-        "namespace bind must not leak to the host"
-    );
+    // The bind stayed inside the child namespace: every host default still
+    // reads exactly as it did before the run. A leak would have replaced the
+    // host's own anchors with the two toy fixtures.
+    for (dir, before) in host_defaults.iter().zip(&before) {
+        assert_eq!(
+            &sorted_entries(Path::new(dir)),
+            before,
+            "namespace bind leaked to the host at {dir}"
+        );
+    }
 }
 
 #[test]
