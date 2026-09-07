@@ -141,13 +141,24 @@ version-check: build
 # rust_plan reads to compute the lock closure. Bumping only Cargo.toml leaves
 # the lock a version behind, and every --locked build then refuses to run --
 # including distcheck, so the breakage would surface at release time. `cargo
-# metadata` re-resolves and rewrites the lock without compiling anything.
+# update --workspace` rewrites the lock's workspace entry without compiling
+# anything.
+#
+# Not `cargo metadata`, which this used to run: it resolves for every target,
+# so it has to read the manifest of each Windows-only crate the lock carries
+# (rustix pulls windows-sys, which pulls windows-link). Those .crate files are
+# never downloaded on a Linux host, because nothing here ever builds them, so
+# under `--offline` the bump died on a package the build does not use. `cargo
+# update --workspace` touches only the workspace member, which is all a version
+# bump needs, and leaves every dependency pinned where it was.
 bump:
 	@test -n "$(NEW)" || { echo "usage: make bump NEW=<version>" >&2; exit 1; }
 	@git diff --quiet -- Cargo.toml Cargo.lock \
 		|| { echo "Cargo.toml or Cargo.lock has uncommitted changes" >&2; exit 1; }
 	sed -i 's/^version = "$(VERSION)"$$/version = "$(NEW)"/' Cargo.toml
-	$(CARGO) metadata --format-version 1 --offline >/dev/null
+	@$(CARGO) update --workspace --offline \
+		|| { git checkout -- Cargo.toml; \
+		     echo "re-resolve failed; Cargo.toml restored" >&2; exit 1; }
 	$(MAKE) --no-print-directory version | grep -qx '$(NEW)' \
 		|| { echo "bump did not take; check Cargo.toml" >&2; exit 1; }
 	git commit -m "release: $(NEW)" Cargo.toml Cargo.lock
