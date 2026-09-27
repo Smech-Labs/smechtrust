@@ -1,6 +1,6 @@
 [package]
 name = "ca-trust"
-version = "1.2.4"
+version = "1.2.5"
 edition = "2024"
 rust-version = "1.85"
 description = "Atomic orchestrator that consolidates per-CA anchors into a TLS trust store via p11-kit"
