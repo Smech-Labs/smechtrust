@@ -22,48 +22,34 @@ const MODULE_CANDIDATES: &[&str] = &[
     "/usr/lib/x86_64-linux-gnu/pkcs11/p11-kit-trust.so",
 ];
 
-pub struct Sources {
-    config_home: PathBuf,
+/// `dir` must be a private, writable temp dir. `source_dirs` are absolute
+/// p11-kit source dirs (each already holding `anchors/`/`blocklist/`);
+/// non-existent ones are skipped (a missing operator dir is not an error).
+pub fn prepare(dir: &Path, source_dirs: &[PathBuf]) -> io::Result<()> {
+    prepare_with_module(dir, &locate_module()?, source_dirs)
 }
 
-impl Sources {
-    /// `dir` must be a private, writable temp dir. `source_dirs` are absolute
-    /// p11-kit source dirs (each already holding `anchors/`/`blocklist/`);
-    /// non-existent ones are skipped (a missing operator dir is not an error).
-    pub fn prepare(dir: &Path, source_dirs: &[PathBuf]) -> io::Result<Sources> {
-        let module_so = locate_module()?;
-
-        // Everything below is written verbatim into the module config. A newline
-        // would inject a config directive; a `:` would split the path list. Both
-        // can only enter via a hostile module path or source dir, but reject
-        // them so the config is never forgeable.
-        check_config_safe(&module_so)?;
-        let present: Vec<PathBuf> = source_dirs.iter().filter(|d| d.is_dir()).cloned().collect();
-        for d in &present {
-            check_config_safe(d)?;
-        }
-        let paths = join_paths(&present);
-
-        let modules_dir = dir.join("pkcs11").join("modules");
-        fs::create_dir_all(&modules_dir)?;
-
-        // `x-init-reserved` is appended with `,verbose=yes` when `trust -v` is
-        // used, so keep it a single `key=value` token with no trailing comma.
-        let mut contents = OsString::from("module: ");
-        contents.push(module_so);
-        contents.push("\nx-init-reserved: paths=");
-        contents.push(&paths);
-        contents.push("\n");
-        fs::write(modules_dir.join("p11-kit-trust.module"), contents.as_encoded_bytes())?;
-
-        Ok(Sources {
-            config_home: dir.to_path_buf(),
-        })
+fn prepare_with_module(dir: &Path, module_so: &Path, source_dirs: &[PathBuf]) -> io::Result<()> {
+    // Everything below is written verbatim into the module config; reject what
+    // could forge a directive or split an argument.
+    check_config_safe(module_so)?;
+    let present: Vec<PathBuf> = source_dirs.iter().filter(|d| d.is_dir()).cloned().collect();
+    for d in &present {
+        check_config_safe(d)?;
     }
+    let paths = join_paths(&present);
 
-    pub fn config_home(&self) -> &Path {
-        &self.config_home
-    }
+    let modules_dir = dir.join("pkcs11").join("modules");
+    fs::create_dir_all(&modules_dir)?;
+
+    // `x-init-reserved` is appended with `,verbose=yes` when `trust -v` is
+    // used, so keep it a single `key=value` token with no trailing comma.
+    let mut contents = OsString::from("module: ");
+    contents.push(module_so);
+    contents.push("\nx-init-reserved: paths=");
+    contents.push(&paths);
+    contents.push("\n");
+    fs::write(modules_dir.join("p11-kit-trust.module"), contents.as_encoded_bytes())
 }
 
 /// Locate `p11-kit-trust.so`. Prefer `$CA_TRUST_MODULE` (test/override hook),
@@ -138,29 +124,21 @@ mod tests {
 
     #[test]
     fn prepare_writes_module_paths_for_present_dirs_only() {
-        let tmp = std::env::temp_dir().join(format!("ca-trust-p11cfg-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        let present = tmp.join("src/present");
+        let tmp = crate::tmpdir::TempDir::new("ca-trust-p11cfg-test").unwrap();
+        let present = tmp.path().join("src/present");
         fs::create_dir_all(&present).unwrap();
-        let absent = tmp.join("src/absent"); // never created
-        let cfg = tmp.join("cfg");
+        let absent = tmp.path().join("src/absent");
+        let cfg = tmp.path().join("cfg");
         fs::create_dir_all(&cfg).unwrap();
+        let fake_so = tmp.path().join("p11-kit-trust.so");
 
-        // A fake module so locate_module succeeds without the real .so.
-        let fake_so = tmp.join("p11-kit-trust.so");
-        fs::write(&fake_so, b"").unwrap();
-        // SAFETY: single-threaded test.
-        unsafe { std::env::set_var("CA_TRUST_MODULE", &fake_so) };
-
-        Sources::prepare(&cfg, &[present.clone(), absent.clone()]).unwrap();
+        prepare_with_module(&cfg, &fake_so, &[present.clone(), absent.clone()]).unwrap();
         let module = fs::read_to_string(cfg.join("pkcs11/modules/p11-kit-trust.module")).unwrap();
-        assert!(module.contains(&format!("paths={}", present.display())), "{module}");
+        assert!(module.contains(&format!("module: {}\n", fake_so.display())), "{module}");
+        assert!(module.contains(&format!("paths={}\n", present.display())), "{module}");
         assert!(
             !module.contains(&absent.display().to_string()),
             "absent source dir must not appear: {module}"
         );
-
-        unsafe { std::env::remove_var("CA_TRUST_MODULE") };
-        fs::remove_dir_all(&tmp).unwrap();
     }
 }

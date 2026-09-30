@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::digest::{self, StoreId};
 use crate::extract::{self, Redirect};
-use crate::p11config::Sources;
+use crate::p11config;
 use crate::paths::{self, Paths};
 use crate::store::Store;
 use crate::tmpdir::TempDir;
@@ -48,8 +48,8 @@ pub fn run(opts: &Options) -> io::Result<Outcome> {
             Redirect::Namespace(binds)
         }
         Chosen::UserConfig(cfg) => {
-            let sources = Sources::prepare(cfg.path(), &paths.source_roots)?;
-            let home = sources.config_home().to_path_buf();
+            p11config::prepare(cfg.path(), &paths.source_roots)?;
+            let home = cfg.path().to_path_buf();
             _guard = Some(cfg);
             Redirect::UserConfig(home)
         }
