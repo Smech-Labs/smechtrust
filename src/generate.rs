@@ -85,13 +85,24 @@ pub fn run(opts: &Options) -> io::Result<Outcome> {
     let newly_built = matches!(finalized, crate::store::Finalized::Created);
 
     if !would_swap {
-        store.gc(opts.keep)?;
+        gc_best_effort(&store, opts.keep);
         return Ok(Outcome::Unchanged { id });
     }
 
     store.swap_live(&id)?;
-    store.gc(opts.keep)?;
+    gc_best_effort(&store, opts.keep);
     Ok(Outcome::Swapped { id, newly_built })
+}
+
+/// Runs after the commit point, so a failure must not report the update as failed.
+fn gc_best_effort(store: &Store, keep: usize) -> bool {
+    match store.gc(keep) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("ca-trust: warning: removing old stores failed: {e}");
+            false
+        }
+    }
 }
 
 enum Chosen {
@@ -143,4 +154,17 @@ fn namespace_binds(root: &Path) -> io::Result<Vec<(PathBuf, PathBuf)>> {
         binds.push((staged.canonicalize()?, target));
     }
     Ok(binds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gc_failure_is_a_warning_not_an_error() {
+        let missing = std::env::temp_dir().join(format!("ca-trust-gc-missing-{}", std::process::id()));
+        let store = Store::new(&missing);
+        assert!(store.gc(1).is_err(), "gc on a missing dest must fail, or this asserts nothing");
+        assert!(!gc_best_effort(&store, 1));
+    }
 }
