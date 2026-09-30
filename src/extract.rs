@@ -161,3 +161,16 @@ fn cstr(p: &Path) -> io::Result<CString> {
 fn trust_bin() -> String {
     std::env::var("CA_TRUST_TRUST_BIN").unwrap_or_else(|_| "trust".to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn cstr_rejects_an_interior_nul() {
+        let err = cstr(Path::new(OsStr::from_bytes(b"/a\0b"))).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(cstr(Path::new("/a/b")).unwrap().as_bytes(), b"/a/b");
+    }
+}

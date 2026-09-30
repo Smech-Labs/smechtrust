@@ -409,6 +409,111 @@ fn root_namespace_masks_host_dirs_the_tree_lacks() {
     );
 }
 
+fn fake_trust(scratch: &Scratch, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = scratch.path().join("fake-trust");
+    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+fn stages_left(dest: &Path) -> Vec<String> {
+    sorted_entries(dest)
+        .into_iter()
+        .filter(|n| n.starts_with(".stage-"))
+        .collect()
+}
+
+#[test]
+fn failing_trust_extract_publishes_nothing_and_cleans_its_stage() {
+    let scratch = Scratch::new("trust-fails");
+    let root = make_root(&scratch);
+    let trust = fake_trust(&scratch, "exit 1");
+
+    let out = Command::new(BIN)
+        .args(["generate", "--root", root.to_str().unwrap()])
+        .env("CA_TRUST_TRUST_BIN", &trust)
+        .output()
+        .expect("spawn ca-trust");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("failed: exit status: 1"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dest = root.join("var/lib/ca-trust");
+    assert!(!dest.join("live").exists());
+    assert_eq!(stages_left(&dest), Vec::<String>::new());
+}
+
+#[test]
+fn missing_trust_binary_is_a_clear_error() {
+    let scratch = Scratch::new("trust-missing");
+    let root = make_root(&scratch);
+
+    let out = Command::new(BIN)
+        .args(["generate", "--root", root.to_str().unwrap()])
+        .env("CA_TRUST_TRUST_BIN", scratch.path().join("no-such-trust"))
+        .output()
+        .expect("spawn ca-trust");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("failed to exec"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dest = root.join("var/lib/ca-trust");
+    assert!(!dest.join("live").exists());
+    assert_eq!(stages_left(&dest), Vec::<String>::new());
+}
+
+#[test]
+fn unprivileged_live_generate_is_refused() {
+    if running_as_root() {
+        eprintln!("SKIP: running as root");
+        return;
+    }
+    let out = run(&["generate"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("must run as root"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn running_as_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+        .unwrap_or(false)
+}
+
+#[test]
+fn force_swaps_even_when_live_already_matches() {
+    skip_unless_trust!();
+    let scratch = Scratch::new("force");
+    let root = make_root(&scratch);
+    let rootstr = root.to_str().unwrap();
+    assert!(run(&["generate", "--root", rootstr]).status.success());
+
+    let out = run(&["generate", "--root", rootstr, "--force"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("(existing store)"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    let dry = run(&["generate", "--root", rootstr, "--dry-run"]);
+    assert!(
+        String::from_utf8_lossy(&dry.stdout).contains("no swap"),
+        "{}",
+        String::from_utf8_lossy(&dry.stdout)
+    );
+}
+
 #[test]
 fn empty_sources_fail_and_publish_nothing() {
     skip_unless_trust!();
