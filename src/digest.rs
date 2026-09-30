@@ -6,6 +6,7 @@
 //! followed: following would double count the target file and miss a
 //! retargeting.
 
+use std::fmt::Write;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -51,20 +52,20 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<Entry>) -> io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        let meta = std::fs::symlink_metadata(&path)?;
+        let ft = entry.file_type()?;
         let rel = path
             .strip_prefix(base)
             .expect("walked path is under base")
             .to_path_buf();
 
-        if meta.file_type().is_symlink() {
+        if ft.is_symlink() {
             let target = std::fs::read_link(&path)?;
             out.push(Entry {
                 rel,
                 payload: target.as_os_str().as_bytes().to_vec(),
                 is_symlink: true,
             });
-        } else if meta.is_dir() {
+        } else if ft.is_dir() {
             // Dirs contribute only through their contents; an empty dir does
             // not affect the id.
             collect(base, &path, out)?;
@@ -87,7 +88,7 @@ fn write_field(hasher: &mut Sha256, bytes: &[u8]) {
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
-        s.push_str(&format!("{b:02x}"));
+        let _ = write!(s, "{b:02x}");
     }
     s
 }
@@ -102,6 +103,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn hex_is_lowercase_and_zero_padded() {
+        assert_eq!(hex(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
     }
 
     #[test]

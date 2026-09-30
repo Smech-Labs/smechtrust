@@ -15,12 +15,12 @@
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use rustix::fs::{Mode, OFlags};
 
 use crate::digest::StoreId;
+use crate::tmpdir::uniq;
 
 /// The three outputs every store must carry.
 pub const OUTPUTS: &[&str] = &["ca-roots.pem", "certs", "openssl"];
@@ -358,19 +358,6 @@ fn fsync_dir(path: &Path) -> io::Result<()> {
     )?;
     rustix::fs::fsync(&fd)?;
     Ok(())
-}
-
-/// Process-unique suffix for transient names. Content-addressed store dirs make
-/// this irrelevant to output; it only needs to avoid collisions with concurrent
-/// runs and crash leftovers.
-fn uniq() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{}-{}-{}", std::process::id(), nanos, n)
 }
 
 #[cfg(test)]
