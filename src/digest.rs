@@ -111,6 +111,36 @@ mod tests {
     }
 
     #[test]
+    fn odd_file_names_hash_stably_and_distinctly() {
+        use std::ffi::OsStr;
+        let names: &[&[u8]] = &[b"a\nb", b"a b", b"\xff\xfe", b"a:b,c", b"a\\b"];
+        let mut ids = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let d = scratch(&format!("odd-{i}"));
+            std::fs::write(d.join(OsStr::from_bytes(name)), b"same").unwrap();
+            let id = tree_id(&d).unwrap();
+            assert_eq!(id, tree_id(&d).unwrap());
+            ids.push(id);
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+        let mut uniq = ids.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), ids.len(), "distinct names must give distinct ids: {ids:?}");
+    }
+
+    #[test]
+    fn path_payload_boundary_cannot_shift() {
+        let a = scratch("shift-a");
+        let b = scratch("shift-b");
+        std::fs::write(a.join("ab"), b"c").unwrap();
+        std::fs::write(b.join("a"), b"bc").unwrap();
+        assert_ne!(tree_id(&a).unwrap(), tree_id(&b).unwrap());
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
     fn stable_regardless_of_creation_order() {
         let a = scratch("order-a");
         let b = scratch("order-b");
