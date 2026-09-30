@@ -11,3 +11,7 @@ Cargo.lock.orig
 
 # Working notes / scaffolding input, not part of the published crate.
 /CA-TRUST-GENERATOR-PLAN.md
+
+# Stray release tarballs and local agent state
+*.tar.gz
+/.claude/
