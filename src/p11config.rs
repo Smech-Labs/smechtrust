@@ -89,13 +89,13 @@ fn locate_module() -> io::Result<PathBuf> {
 }
 
 /// Reject paths that can't be written safely into the module config: control
-/// bytes (newline ends the value and starts a new directive) and `:` (the
-/// `paths=` list separator).
+/// bytes (newline ends the value and starts a new directive), `:` (the
+/// `paths=` list separator) and `,`/space (module argument separators).
 fn check_config_safe(p: &Path) -> io::Result<()> {
     if p.as_os_str()
         .as_bytes()
         .iter()
-        .any(|&b| b < 0x20 || b == 0x7f || b == b':')
+        .any(|&b| b < 0x20 || b == 0x7f || b == b':' || b == b',' || b == b' ')
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -128,10 +128,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_paths_with_control_chars_or_colon() {
+    fn rejects_paths_with_control_chars_or_separators() {
         assert!(check_config_safe(Path::new("/usr/share/pki/ca-trust-source")).is_ok());
         assert!(check_config_safe(Path::new("/tmp/a\nb")).is_err());
         assert!(check_config_safe(Path::new("/tmp/a:b")).is_err());
+        assert!(check_config_safe(Path::new("/stage/a,paths=/evil")).is_err());
+        assert!(check_config_safe(Path::new("/stage/a b")).is_err());
     }
 
     #[test]
