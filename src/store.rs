@@ -27,6 +27,7 @@ pub const OUTPUTS: &[&str] = &["ca-roots.pem", "certs", "openssl"];
 
 const LIVE: &str = "live";
 const STAGE_PREFIX: &str = ".stage-";
+const LIVE_TMP_PREFIX: &str = "live.tmp-";
 
 /// Staging dirs older than this are treated as crash leftovers and swept. Kept
 /// well above any real run so a concurrent run's fresh stage is never removed.
@@ -58,7 +59,7 @@ impl Store {
         Ok(stage)
     }
 
-    /// Remove staging dirs left behind by crashed prior runs. Age-gated so a
+    /// Remove staging dirs and temp `live` links left behind by crashed prior runs. Age-gated so a
     /// concurrent run's fresh stage is never touched.
     pub fn sweep_stale_stages(&self) -> io::Result<()> {
         let cutoff = SystemTime::now()
@@ -75,7 +76,9 @@ impl Store {
         };
         for entry in rd {
             let entry = entry?;
-            if !entry.file_name().to_string_lossy().starts_with(STAGE_PREFIX) {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with(STAGE_PREFIX) && !name.starts_with(LIVE_TMP_PREFIX) {
                 continue;
             }
             if entry.metadata()?.modified()? < cutoff {
@@ -108,11 +111,8 @@ impl Store {
     /// relocatable under `--root`.
     pub fn swap_live(&self, id: &StoreId) -> io::Result<()> {
         let dirfd = self.open_dir_fd()?;
-        let tmp = format!("{LIVE}.tmp-{}", uniq());
+        let tmp = format!("{LIVE_TMP_PREFIX}{}", uniq());
         let target = store_name(id);
-
-        // Clear any stale tmp left by a crashed prior run.
-        let _ = rustix::fs::unlinkat(&dirfd, tmp.as_str(), rustix::fs::AtFlags::empty());
 
         rustix::fs::symlinkat(target.as_str(), &dirfd, tmp.as_str())?;
         rustix::fs::fsync(&dirfd)?;
@@ -438,6 +438,23 @@ mod tests {
             .sweep_stages_before(SystemTime::now() + Duration::from_secs(60))
             .unwrap();
         assert!(base.join("store-keep").exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn sweep_removes_stale_live_tmp_link() {
+        let base = scratch("sweep-live-tmp");
+        let store = Store::new(&base);
+        let a = make_store(&base, "aaa");
+        store.swap_live(&a).unwrap();
+        std::os::unix::fs::symlink("store-aaa", base.join("live.tmp-crashed")).unwrap();
+
+        store
+            .sweep_stages_before(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        assert!(std::fs::symlink_metadata(base.join("live.tmp-crashed")).is_err());
+        assert_eq!(store.live_id().unwrap().as_deref(), Some("aaa"));
+        assert!(base.join("store-aaa").exists());
         std::fs::remove_dir_all(&base).unwrap();
     }
 
