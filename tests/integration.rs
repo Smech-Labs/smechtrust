@@ -361,6 +361,54 @@ fn strict_check_leaves_the_dest_untouched() {
     assert_eq!(sorted_entries(&dest), before, "check --strict changed the dest");
 }
 
+/// A tree with no operator source dir must not inherit the host's operator
+/// anchors: the root namespace masks that host dir with an empty one. The host
+/// anchor is planted on a tmpfs inside an outer user namespace, so the test is
+/// not vacuous on a host whose own operator dir is empty.
+#[test]
+fn root_namespace_masks_host_dirs_the_tree_lacks() {
+    skip_unless_trust!();
+    if !userns_available() {
+        eprintln!("SKIP: unprivileged user namespaces unavailable");
+        return;
+    }
+    if !host_default_dirs_bindable() {
+        eprintln!("SKIP: host p11-kit default source dirs absent");
+        return;
+    }
+    let scratch = Scratch::new("ns-mask");
+    let root = scratch.path().join("root");
+    let vendor = root.join("usr/share/pki/ca-trust-source");
+    copy_dir(&fixtures_source().join("trusted"), &vendor.join("anchors"));
+    copy_dir(&fixtures_source().join("distrusted"), &vendor.join("blocklist"));
+    assert!(!root.join("etc/pki/ca-trust/source").exists());
+
+    let extra = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/extra/toy-root-c.crt");
+    let script = "mount -t tmpfs none /etc/pki/ca-trust/source \
+        && mkdir /etc/pki/ca-trust/source/anchors \
+        && cp \"$1\" /etc/pki/ca-trust/source/anchors/ \
+        && exec \"$2\" generate --root \"$3\"";
+    let out = Command::new("unshare")
+        .args(["-Urm", "sh", "-c", script, "sh"])
+        .arg(&extra)
+        .arg(BIN)
+        .arg(&root)
+        .output()
+        .expect("spawn unshare");
+    assert!(
+        out.status.success(),
+        "root/namespace generate failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let live = root.join("var/lib/ca-trust/live");
+    assert_eq!(
+        count_certs(&live.join("ca-roots.pem")),
+        2,
+        "the host operator anchor leaked into the staged store"
+    );
+}
+
 #[test]
 fn empty_sources_fail_and_publish_nothing() {
     skip_unless_trust!();
