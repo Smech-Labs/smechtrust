@@ -1,7 +1,6 @@
 //! Integration tests: drive the real `ca-trust` binary against real `trust
 //! extract` over the checked-in toy fixtures. Skips (does not fail) when
-//! p11-kit's `trust` binary is unavailable, so `cargo test` still works on
-//! hosts without p11-kit; CI installs p11-kit and exercises these for real.
+//! p11-kit's `trust` binary is unavailable, unless `CA_TRUST_REQUIRE_TRUST` is set.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,10 +18,19 @@ fn trust_available() -> bool {
         .unwrap_or(false)
 }
 
+/// With `CA_TRUST_REQUIRE_TRUST` set, a missing prerequisite fails the test
+/// instead of letting it pass without verifying anything.
+fn skip(reason: &str) {
+    if std::env::var_os("CA_TRUST_REQUIRE_TRUST").is_some() {
+        panic!("CA_TRUST_REQUIRE_TRUST is set but {reason}");
+    }
+    eprintln!("SKIP: {reason}");
+}
+
 macro_rules! skip_unless_trust {
     () => {
         if !trust_available() {
-            eprintln!("SKIP: p11-kit `trust` not available");
+            skip("p11-kit `trust` not available");
             return;
         }
     };
@@ -250,7 +258,7 @@ fn check_passes_then_strict_detects_drift() {
 fn root_namespace_binds_staged_sources_over_host_default() {
     skip_unless_trust!();
     if !userns_available() {
-        eprintln!("SKIP: unprivileged user namespaces unavailable");
+        skip("unprivileged user namespaces unavailable");
         return;
     }
     if !host_default_dirs_bindable() {
@@ -369,7 +377,7 @@ fn strict_check_leaves_the_dest_untouched() {
 fn root_namespace_masks_host_dirs_the_tree_lacks() {
     skip_unless_trust!();
     if !userns_available() {
-        eprintln!("SKIP: unprivileged user namespaces unavailable");
+        skip("unprivileged user namespaces unavailable");
         return;
     }
     if !host_default_dirs_bindable() {

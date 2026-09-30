@@ -79,7 +79,7 @@ tree you own (e.g. an image), run it unprivileged with `--root`.
     tests/repro-gate.sh              # two runs produce identical output
 
 The integration tests need p11-kit's `trust` installed; they skip if it's
-missing. Test certificates are throwaway self-signed certs -- never put real CA
+missing, and fail instead when `CA_TRUST_REQUIRE_TRUST` is set. Test certificates are throwaway self-signed certs -- never put real CA
 certificates in this repo.
 
 ## License
