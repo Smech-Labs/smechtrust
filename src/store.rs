@@ -81,9 +81,7 @@ impl Store {
             if !name.starts_with(STAGE_PREFIX) && !name.starts_with(LIVE_TMP_PREFIX) {
                 continue;
             }
-            if entry.metadata()?.modified()? < cutoff {
-                remove_tree(&entry.path())?;
-            }
+            sweep_entry(&entry.path(), cutoff)?;
         }
         Ok(())
     }
@@ -101,10 +99,10 @@ impl Store {
         normalize_modes(stage)?;
         fsync_tree(stage)?;
         fsync_dir(stage)?;
-        std::fs::rename(stage, &target)?;
+        let finalized = rename_stage(stage, &target)?;
         fsync_dir(&self.dest_base)?;
 
-        Ok(Finalized::Created)
+        Ok(finalized)
     }
 
     /// The symlink target is relative (`store-<id>`) so the store stays
@@ -212,6 +210,40 @@ pub fn verify_complete(dir: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// A concurrent run can rename or remove the entry under us; gone is swept.
+fn sweep_entry(path: &Path, cutoff: SystemTime) -> io::Result<()> {
+    let stale = match std::fs::symlink_metadata(path).and_then(|m| m.modified()) {
+        Ok(t) => t < cutoff,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !stale {
+        return Ok(());
+    }
+    match remove_tree(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
+/// A concurrent run with the same sources can publish `target` between our
+/// existence check and the rename; its content is identical by construction.
+fn rename_stage(stage: &Path, target: &Path) -> io::Result<Finalized> {
+    match std::fs::rename(stage, target) {
+        Ok(()) => Ok(Finalized::Created),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::AlreadyExists
+            ) =>
+        {
+            remove_tree(stage)?;
+            Ok(Finalized::AlreadyPresent)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn store_name(id: &StoreId) -> String {
@@ -455,6 +487,29 @@ mod tests {
         assert!(std::fs::symlink_metadata(base.join("live.tmp-crashed")).is_err());
         assert_eq!(store.live_id().unwrap().as_deref(), Some("aaa"));
         assert!(base.join("store-aaa").exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn sweep_entry_tolerates_an_entry_that_vanished() {
+        let base = scratch("sweep-vanished");
+        let future = SystemTime::now() + Duration::from_secs(60);
+        assert!(sweep_entry(&base.join(".stage-gone"), future).is_ok());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn rename_onto_a_concurrently_published_store_discards_the_stage() {
+        let base = scratch("rename-race");
+        make_store(&base, "eee");
+        let stage = base.join(".stage-late");
+        std::fs::create_dir(&stage).unwrap();
+        std::fs::write(stage.join("ca-roots.pem"), b"PEM").unwrap();
+
+        let got = rename_stage(&stage, &base.join("store-eee")).unwrap();
+        assert!(matches!(got, Finalized::AlreadyPresent));
+        assert!(!stage.exists(), "the losing stage must be removed");
+        assert!(base.join("store-eee/certs/a.0").exists(), "the winner's store is untouched");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
