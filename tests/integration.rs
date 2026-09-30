@@ -320,6 +320,48 @@ fn root_namespace_binds_staged_sources_over_host_default() {
 }
 
 #[test]
+fn dry_run_writes_nothing_under_the_dest() {
+    skip_unless_trust!();
+    let scratch = Scratch::new("dry");
+    let root = make_root(&scratch);
+
+    let out = run(&["generate", "--root", root.to_str().unwrap(), "--dry-run"]);
+    assert!(out.status.success(), "dry-run failed: {out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("dry-run: would swap"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        !root.join("var/lib/ca-trust").exists(),
+        "dry-run must not create the dest base"
+    );
+}
+
+#[test]
+fn strict_check_leaves_the_dest_untouched() {
+    skip_unless_trust!();
+    let scratch = Scratch::new("strict-ro");
+    let root = make_root(&scratch);
+    let rootstr = root.to_str().unwrap();
+    assert!(run(&["generate", "--root", rootstr]).status.success());
+
+    let dest = root.join("var/lib/ca-trust");
+    let old_stage = dest.join(".stage-old");
+    std::fs::create_dir(&old_stage).unwrap();
+    let touched = Command::new("touch")
+        .args(["-d", "2 hours ago"])
+        .arg(&old_stage)
+        .status()
+        .expect("spawn touch");
+    assert!(touched.success());
+    let before = sorted_entries(&dest);
+
+    assert!(run(&["check", "--root", rootstr, "--strict"]).status.success());
+    assert_eq!(sorted_entries(&dest), before, "check --strict changed the dest");
+}
+
+#[test]
 fn empty_sources_fail_and_publish_nothing() {
     skip_unless_trust!();
     // No anchors anywhere: an empty extract is the bug signature (misfired

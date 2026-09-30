@@ -53,8 +53,14 @@ pub fn run(opts: &Options) -> io::Result<Outcome> {
     };
 
     let store = Store::new(&paths.dest_base);
-    store.sweep_stale_stages()?;
-    let stage = store.new_stage()?;
+    let dry_stage;
+    let stage = if opts.dry_run {
+        dry_stage = TempDir::new("ca-trust-dry-run")?;
+        dry_stage.path().to_path_buf()
+    } else {
+        store.sweep_stale_stages()?;
+        store.new_stage()?
+    };
 
     if let Err(e) = extract::run_all(&stage, &redirect) {
         let _ = crate::store::remove_tree(&stage);
