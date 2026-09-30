@@ -1,11 +1,4 @@
-//! Unprivileged redirect: point p11-kit-trust at our source dirs through a
-//! transient user config, used ONLY when running as a non-root user.
-//!
-//! p11-kit ignores user configuration when the process runs as root, so this
-//! path is never taken as root -- there the caller relies on p11-kit's stock
-//! system default (live) or a private mount namespace (`--root`). The source
-//! dirs already carry `anchors/`/`blocklist/` subdirs, so there is no bridge:
-//! we just write a `p11-kit-trust.module` whose `paths=` names them.
+//! Unprivileged redirect only: p11-kit ignores user config when run as root.
 
 use std::ffi::OsString;
 use std::fs;

@@ -1,11 +1,4 @@
-//! Run the three `trust extract` invocations into a staging dir. We exec
-//! `/usr/bin/trust` rather than linking libp11-kit, so p11-kit stays the trust
-//! authority and this binary stays small.
-//!
-//! How p11-kit is pointed at our sources depends on privilege (see [`Redirect`],
-//! decided in `generate`). The trust output is always written by the current
-//! process's uid -- root never drops privileges -- so the trust bytes stay
-//! root-owned end to end on a live system.
+//! Exec `trust extract` rather than link libp11-kit, so p11-kit stays the trust authority.
 
 use std::ffi::CString;
 use std::io;

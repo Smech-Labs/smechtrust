@@ -1,13 +1,4 @@
-//! `generate` orchestration. Any failure before `swap_live` leaves the old
-//! `live` untouched; only the swap commits.
-//!
-//! How p11-kit is redirected at our sources is decided here, by privilege:
-//!   - root, live (`--root=/`): stock p11-kit already scans the default dirs.
-//!   - root, `--root`:          private mount namespace binding the staged dirs.
-//!   - non-root, `--root`:      transient user config (p11-kit honours it).
-//!   - non-root, live:          refused -- can't build the live store as a user.
-//!
-//! Root never drops privileges, so the trust bytes stay root-owned throughout.
+//! `generate` orchestration; only `swap_live` commits, so any earlier failure leaves `live` untouched.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -122,10 +113,7 @@ enum Chosen {
     UserConfig(TempDir),
 }
 
-/// Pick the redirect mechanism from privilege and `--root`. The four cases are
-/// the ones documented at the top of this module. `getuid` (not `geteuid`)
-/// mirrors p11-kit's own "am I root?" gate, so our choice matches whether it
-/// will honour user config.
+/// `getuid` (not `geteuid`) mirrors p11-kit's own gate on honouring user config.
 fn choose_redirect(root: &Path) -> io::Result<Chosen> {
     let is_root = rustix::process::getuid().is_root();
     let live = root == Path::new("/");

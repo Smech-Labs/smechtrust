@@ -1,13 +1,4 @@
-//! Resolve source and dest paths under an optional `--root` (`/` for the live
-//! system, a staged tree for compose).
-//!
-//! Sources are p11-kit-trust's own compiled-in anchor source dirs, each holding
-//! `anchors/` and `blocklist/` subdirs. On a live root system p11-kit reads
-//! these directly; under `--root` they are relocated and the caller redirects
-//! p11-kit at them (mount namespace as root, user config unprivileged).
-//!
-//! Whether those dirs are real cert stores or symlinks into a distro's
-//! `ca-certs` package is the package's business, not this tool's.
+//! Source and dest paths, relocated under `--root`.
 
 use std::path::{Path, PathBuf};
 

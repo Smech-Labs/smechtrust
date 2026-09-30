@@ -305,31 +305,11 @@ fn ensure_writable(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Modes for the published store. `trust extract` leaves its output dirs
-/// `dr-xr-xr-x` and its files `-r--r--r--`, and we used to publish those
-/// verbatim.
 const DIR_MODE: u32 = 0o755;
 const FILE_MODE: u32 = 0o644;
 
-/// Give the staged tree ordinary modes before it becomes a store.
-///
-/// A directory without the write bit cannot have its entries unlinked, so a
-/// `dr-xr-xr-x` store defeats a plain `remove_dir_all` for anyone who later
-/// removes a tree carrying it, and silently wherever that cleanup ignores its
-/// error. Root never notices (`CAP_DAC_OVERRIDE` unlinks through it anyway),
-/// which is why this only ever bites the unprivileged `--root` compose, where
-/// the modes protect nothing: the whole tree already belongs to the composing
-/// user. They are p11-kit's incidental output rather than a
-/// property of the store, so normalize them instead of making every consumer
-/// know to restore the write bit first.
-///
-/// Modes are not part of the store id (`digest` hashes path, content and
-/// symlink target), so this changes no id and the repro gate is unaffected.
-///
-/// Symlinks are skipped, not followed: the store is full of `<hash>.0` links,
-/// `chmod` has no symlink-preserving form here, and a dangling one would fail
-/// with ENOENT and take the whole finalize down. Their targets are regular
-/// files in this same tree, which the walk reaches directly.
+/// `trust extract` leaves 0555 dirs, which defeat a plain `remove_dir_all`; modes are not in the id.
+/// Symlinks are skipped: a dangling `<hash>.0` would fail `chmod` with ENOENT.
 fn normalize_modes(path: &Path) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
@@ -540,19 +520,11 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
-    /// Regression. `trust extract` leaves its output dirs 0555, and a
-    /// directory without the write bit cannot have its entries unlinked, so
-    /// publishing those modes verbatim defeated a plain `remove_dir_all` for
-    /// every consumer that later removed a tree carrying the store, and
-    /// silently wherever the cleanup ignored its error. Found by an image
-    /// compose leaking its whole staging tree.
+    /// Regression: an image compose leaked its staging tree through a published 0555 dir.
     #[test]
     fn finalize_normalizes_the_read_only_modes_trust_extract_leaves() {
         if rustix::process::getuid().is_root() {
-            // CAP_DAC_OVERRIDE unlinks through a mode-0555 directory, so the
-            // vacuity guard below cannot hold and the bug is invisible from
-            // here. That is the same reason this only bites an unprivileged
-            // `--root` compose and never a live root run.
+            // CAP_DAC_OVERRIDE unlinks through 0555, so the vacuity guard cannot hold.
             return;
         }
 
