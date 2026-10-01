@@ -21,7 +21,7 @@ pub enum CheckOutcome {
 }
 
 pub fn run(opts: &Options) -> io::Result<CheckOutcome> {
-    let paths = Paths::resolve(&opts.root);
+    let paths = Paths::resolve(&opts.root)?;
     let store = Store::new(&paths.dest_base);
 
     let id = store.check()?;

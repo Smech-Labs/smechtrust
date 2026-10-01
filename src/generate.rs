@@ -27,7 +27,7 @@ pub enum Outcome {
 }
 
 pub fn run(opts: &Options) -> io::Result<Outcome> {
-    let paths = Paths::resolve(&opts.root);
+    let paths = Paths::resolve(&opts.root)?;
 
     // Decide the redirect up front; the TempDir (user-config case only) must
     // outlive the extraction, so keep it bound for the whole function.
@@ -121,7 +121,7 @@ fn choose_redirect(root: &Path) -> io::Result<Chosen> {
     match (is_root, live) {
         (true, true) => Ok(Chosen::SystemDefault),
         (true, false) => {
-            let (binds, empty) = namespace_binds(paths::bind_pairs(root))?;
+            let (binds, empty) = namespace_binds(paths::bind_pairs(root)?)?;
             Ok(Chosen::Namespace(binds, empty))
         }
         (false, true) => Err(io::Error::new(
