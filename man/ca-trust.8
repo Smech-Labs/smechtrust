@@ -135,15 +135,19 @@ Anchors plus the reject list, in OpenSSL's directory format\.
 \f[B]\f[CB]CA_TRUST_SOURCE_DIRS\f[B]\f[R]
 Colon\-separated list of absolute source directories, replacing the
 compiled\-in defaults above\. For a p11\-kit built with different defaults, and
-for testing\.
+for testing\. A relative entry is an error\.
 .TP
 \f[B]\f[CB]CA_TRUST_TRUST_BIN\f[B]\f[R]
-The p11\-kit \f[CR]trust\f[R] executable to run\. Defaults to \f[CR]trust\f[R], resolved on
-\f[CR]PATH\f[R]\.
+The p11\-kit \f[CR]trust\f[R] executable to run\. Defaults to \f[CR]/usr/bin/trust\f[R];
+\f[CR]PATH\f[R] is not searched\.
 .TP
 \f[B]\f[CB]CA_TRUST_MODULE\f[B]\f[R]
 Path to the \f[CR]p11\-kit\-trust\.so\f[R] module, for the unprivileged \f[CR]\-\-root\f[R] path
 where a p11\-kit user configuration is written\.
+.PP
+These overrides are trusted like the rest of the caller's environment: a
+caller who sets them for root is already root\. Package triggers run ca\-trust
+with a fixed environment, so a trigger never carries them\.
 .TP
 \f[B]\f[CB]SOURCE_DATE_EPOCH\f[B]\f[R]
 Passed through to trust(1) for reproducible output\. The extraction otherwise

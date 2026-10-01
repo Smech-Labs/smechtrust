@@ -149,10 +149,9 @@ fn cstr(p: &Path) -> io::Result<CString> {
     })
 }
 
-/// Resolve the `trust` binary. `$CA_TRUST_TRUST_BIN` overrides (test hook);
-/// otherwise rely on `PATH` (the p11-kit package installs `/usr/bin/trust`).
+/// `$CA_TRUST_TRUST_BIN`, else p11-kit's `/usr/bin/trust`; never a `PATH` lookup.
 fn trust_bin() -> String {
-    std::env::var("CA_TRUST_TRUST_BIN").unwrap_or_else(|_| "trust".to_string())
+    std::env::var("CA_TRUST_TRUST_BIN").unwrap_or_else(|_| "/usr/bin/trust".to_string())
 }
 
 #[cfg(test)]

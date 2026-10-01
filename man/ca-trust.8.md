@@ -141,15 +141,19 @@ push through.
 `CA_TRUST_SOURCE_DIRS`
 :   Colon-separated list of absolute source directories, replacing the
     compiled-in defaults above. For a p11-kit built with different defaults, and
-    for testing.
+    for testing. A relative entry is an error.
 
 `CA_TRUST_TRUST_BIN`
-:   The p11-kit `trust` executable to run. Defaults to `trust`, resolved on
-    `PATH`.
+:   The p11-kit `trust` executable to run. Defaults to `/usr/bin/trust`;
+    `PATH` is not searched.
 
 `CA_TRUST_MODULE`
 :   Path to the `p11-kit-trust.so` module, for the unprivileged `--root` path
     where a p11-kit user configuration is written.
+
+These overrides are trusted like the rest of the caller's environment: a
+caller who sets them for root is already root. Package triggers run ca-trust
+with a fixed environment, so a trigger never carries them.
 
 `SOURCE_DATE_EPOCH`
 :   Passed through to trust(1) for reproducible output. The extraction otherwise
