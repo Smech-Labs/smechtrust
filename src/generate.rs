@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::digest::{self, StoreId};
 use crate::extract::{self, Redirect};
 use crate::p11config;
-use crate::paths::{self, Paths};
+use crate::paths::Paths;
 use crate::store::Store;
 use crate::tmpdir::TempDir;
 
@@ -33,10 +33,9 @@ pub fn run(opts: &Options) -> io::Result<Outcome> {
     // outlive the extraction, so keep it bound for the whole function.
     let _guard;
     let redirect = match choose_redirect(&opts.root)? {
-        Chosen::SystemDefault => Redirect::SystemDefault,
-        Chosen::Namespace(binds, empty) => {
-            _guard = empty;
-            Redirect::Namespace(binds)
+        Chosen::SystemDefault => {
+            _guard = None;
+            Redirect::SystemDefault
         }
         Chosen::UserConfig(cfg) => {
             p11config::prepare(cfg.path(), &paths.source_roots)?;
@@ -105,25 +104,27 @@ fn gc_best_effort(store: &Store, keep: usize) -> bool {
     }
 }
 
-type Binds = Vec<(PathBuf, PathBuf)>;
-
 enum Chosen {
     SystemDefault,
-    Namespace(Binds, Option<TempDir>),
     UserConfig(TempDir),
 }
 
 /// `getuid` (not `geteuid`) mirrors p11-kit's own gate on honouring user config.
+/// Root with `--root` is refused: p11-kit ignores user config as root, and
+/// binding the staged source dirs over the host's lets their relative
+/// `anchors -> ../../ca-certs/trusted` links resolve to the HOST's certs.
 fn choose_redirect(root: &Path) -> io::Result<Chosen> {
     let is_root = rustix::process::getuid().is_root();
     let live = root == Path::new("/");
 
     match (is_root, live) {
         (true, true) => Ok(Chosen::SystemDefault),
-        (true, false) => {
-            let (binds, empty) = namespace_binds(paths::bind_pairs(root)?)?;
-            Ok(Chosen::Namespace(binds, empty))
-        }
+        (true, false) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "as root, --root would read the host's certificates rather than the tree's; \
+             run it unprivileged, or install into the tree with `pkg install --root`, \
+             whose trigger builds the store inside it",
+        )),
         (false, true) => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "must run as root to build the live trust store; \
@@ -131,40 +132,6 @@ fn choose_redirect(root: &Path) -> io::Result<Chosen> {
         )),
         (false, false) => Ok(Chosen::UserConfig(TempDir::new("ca-trust-p11cfg")?)),
     }
-}
-
-/// Bind pairs for the root `--root` namespace. A staged dir absent from the
-/// tree gets an empty dir bound over its host mountpoint, so the host's own
-/// anchors never leak into the staged store; one present without a host
-/// mountpoint to bind over fails loudly rather than silently dropping anchors.
-fn namespace_binds(pairs: Binds) -> io::Result<(Binds, Option<TempDir>)> {
-    let mut binds = Vec::new();
-    let mut empty: Option<TempDir> = None;
-    for (staged, target) in pairs {
-        if !staged.is_dir() {
-            if target.is_dir() {
-                if empty.is_none() {
-                    empty = Some(TempDir::new("ca-trust-empty")?);
-                }
-                if let Some(mask) = &empty {
-                    binds.push((mask.path().to_path_buf(), target));
-                }
-            }
-            continue;
-        }
-        if !target.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!(
-                    "staged sources at {} but no host mountpoint {} to bind over",
-                    staged.display(),
-                    target.display()
-                ),
-            ));
-        }
-        binds.push((staged.canonicalize()?, target));
-    }
-    Ok((binds, empty))
 }
 
 #[cfg(test)]
@@ -177,48 +144,5 @@ mod tests {
         let store = Store::new(&missing);
         assert!(store.gc(1).is_err(), "gc on a missing dest must fail, or this asserts nothing");
         assert!(!gc_best_effort(&store, 1));
-    }
-
-    #[test]
-    fn namespace_binds_mask_host_dirs_the_tree_lacks() {
-        let tmp = TempDir::new("ca-trust-binds-test").unwrap();
-        let staged = tmp.path().join("staged");
-        let host = tmp.path().join("host");
-        std::fs::create_dir_all(staged.join("present")).unwrap();
-        std::fs::create_dir_all(host.join("present")).unwrap();
-        std::fs::create_dir_all(host.join("masked")).unwrap();
-
-        let (binds, empty) = namespace_binds(vec![
-            (staged.join("present"), host.join("present")),
-            (staged.join("masked"), host.join("masked")),
-            (staged.join("neither"), host.join("neither")),
-        ])
-        .unwrap();
-        let empty = empty.expect("an absent staged dir needs an empty mask");
-        assert_eq!(
-            binds,
-            vec![
-                (staged.join("present").canonicalize().unwrap(), host.join("present")),
-                (empty.path().to_path_buf(), host.join("masked")),
-            ]
-        );
-        assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn namespace_binds_fail_without_a_host_mountpoint() {
-        let tmp = TempDir::new("ca-trust-binds-test").unwrap();
-        let staged = tmp.path().join("staged");
-        std::fs::create_dir_all(&staged).unwrap();
-        let err = namespace_binds(vec![(staged, tmp.path().join("no-host"))]).err().unwrap();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn namespace_binds_need_no_mask_when_every_dir_is_staged() {
-        let tmp = TempDir::new("ca-trust-binds-test").unwrap();
-        let (binds, empty) = namespace_binds(vec![(tmp.path().to_path_buf(), tmp.path().to_path_buf())]).unwrap();
-        assert_eq!(binds.len(), 1);
-        assert!(empty.is_none());
     }
 }

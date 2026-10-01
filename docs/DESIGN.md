@@ -120,7 +120,7 @@ the right mechanism depends on who is running:
 | privilege | root | mechanism |
 | --- | --- | --- |
 | root | `/` (live) | none needed; stock p11-kit scans the default dirs |
-| root | `--root DIR` | private mount namespace binding the staged dirs over the defaults |
+| root | `--root DIR` | **refused** -- see below |
 | non-root | `--root DIR` | transient user config naming the staged dirs |
 | non-root | `/` (live) | **refused** -- a user cannot build the live store |
 
@@ -134,6 +134,14 @@ rather than cosmetic: p11-kit ignores user configuration when the process runs
 as root, so a root run steered through user config would silently fall back to
 the system default and extract the host's anchors into what the caller asked
 to be a staged tree. This was a real defect, fixed in 1.2.0.
+
+Root with `--root` is refused for the same reason in another form. Earlier
+releases bound the staged source dirs over the host defaults in a private
+mount namespace, but the shipped `anchors -> ../../ca-certs/trusted` links
+then resolved against the host's `/usr`, so the store was built from the
+host's certificates. Nothing in the pipeline used that mode: a package
+transaction or a composition runs the trigger with the target tree presented
+as `/`, where the root-live row applies and the links resolve inside it.
 
 Root never drops privileges anywhere in the program, so the trust bytes stay
 root-owned end to end on a live system.

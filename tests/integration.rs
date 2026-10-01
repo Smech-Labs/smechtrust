@@ -51,14 +51,6 @@ fn userns_available() -> bool {
         .unwrap_or(false)
 }
 
-/// True if p11-kit's default source dirs exist on this host to bind over. Absent
-/// on distros that ship certs elsewhere (the very case this tool serves), so the
-/// namespace test skips there rather than failing.
-fn host_default_dirs_bindable() -> bool {
-    Path::new("/usr/share/pki/ca-trust-source").is_dir()
-        && Path::new("/etc/pki/ca-trust/source").is_dir()
-}
-
 /// A scratch dir removed on drop, with the read-only-dir cleanup that
 /// `trust extract` output requires.
 struct Scratch(PathBuf);
@@ -248,83 +240,25 @@ fn check_passes_then_strict_detects_drift() {
     );
 }
 
-/// The root `--root` path: as root, no user config is consulted; the tool
-/// unshares a private mount namespace and binds the staged source dirs over
-/// p11-kit's host defaults, so stock `trust extract` reads the staged tree.
-/// Faked here with `unshare -Urm` (uid 0 + private mount ns) since the suite
-/// runs unprivileged. The trust bytes are written by the (mapped-root) process,
-/// never a dropped uid.
+/// Root with `--root` is refused: binding the staged source dirs over the
+/// host's would let their relative `anchors` links resolve to the host's
+/// certs. Faked with `unshare -Ur` (uid 0) since the suite runs unprivileged.
 #[test]
-fn root_namespace_binds_staged_sources_over_host_default() {
-    skip_unless_trust!();
+fn root_with_a_staged_root_is_refused_and_writes_nothing() {
     if !userns_available() {
         skip("unprivileged user namespaces unavailable");
         return;
     }
-    if !host_default_dirs_bindable() {
-        eprintln!("SKIP: host p11-kit default source dirs absent");
-        return;
-    }
-    let scratch = Scratch::new("ns");
-    let root = scratch.path().to_path_buf();
-
-    // Stage the vendor sources with the fixtures; mask the host operator source
-    // with an empty staged one so only our anchors are visible.
-    let vendor = root.join("usr/share/pki/ca-trust-source");
-    copy_dir(&fixtures_source().join("trusted"), &vendor.join("anchors"));
-    copy_dir(&fixtures_source().join("distrusted"), &vendor.join("blocklist"));
-    let operator = root.join("etc/pki/ca-trust/source");
-    std::fs::create_dir_all(operator.join("anchors")).unwrap();
-    std::fs::create_dir_all(operator.join("blocklist")).unwrap();
-
-    // Snapshot p11-kit's host defaults before the run. The bind lands on these
-    // directories inside the child namespace, so comparing them afterwards is
-    // what proves it stayed there. Compare listings rather than asserting the
-    // directories are empty: a host with a CA bundle of its own installed is
-    // the normal case, and an emptiness check reads that as a leak. These are
-    // the leaf directories because the parents list `anchors` and `blocklist`
-    // whether or not a bind leaked, so only the leaves carry a signal.
-    let host_defaults = [
-        "/usr/share/pki/ca-trust-source/anchors",
-        "/usr/share/pki/ca-trust-source/blocklist",
-        "/etc/pki/ca-trust/source/anchors",
-        "/etc/pki/ca-trust/source/blocklist",
-    ];
-    let before: Vec<Vec<String>> = host_defaults
-        .iter()
-        .map(|d| sorted_entries(Path::new(d)))
-        .collect();
-
+    let scratch = Scratch::new("root-refused");
+    let root = make_root(&scratch);
     let out = Command::new("unshare")
-        .args(["-Urm", BIN, "generate", "--root", root.to_str().unwrap()])
+        .args(["-Ur", BIN, "generate", "--root", root.to_str().unwrap()])
         .output()
         .expect("spawn unshare");
-    assert!(
-        out.status.success(),
-        "root/namespace generate failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let live = root.join("var/lib/ca-trust/live");
-    // Exactly the two staged anchors -- proving the bind masked the host bundle.
-    assert_eq!(count_certs(&live.join("ca-roots.pem")), 2);
-    let certs = dir_entries(&live.join("certs"));
-    assert!(certs.iter().any(|n| n.contains("Toy_Root_A")), "{certs:?}");
-    assert!(
-        !certs.iter().any(|n| n.contains("Distrusted")),
-        "distrusted CA must not appear in anchors: {certs:?}"
-    );
-
-    // The bind stayed inside the child namespace: every host default still
-    // reads exactly as it did before the run. A leak would have replaced the
-    // host's own anchors with the two toy fixtures.
-    for (dir, before) in host_defaults.iter().zip(&before) {
-        assert_eq!(
-            &sorted_entries(Path::new(dir)),
-            before,
-            "namespace bind leaked to the host at {dir}"
-        );
-    }
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("as root, --root would read the host's certificates"), "{stderr}");
+    assert!(!root.join("var/lib/ca-trust").exists());
 }
 
 #[test]
@@ -367,54 +301,6 @@ fn strict_check_leaves_the_dest_untouched() {
 
     assert!(run(&["check", "--root", rootstr, "--strict"]).status.success());
     assert_eq!(sorted_entries(&dest), before, "check --strict changed the dest");
-}
-
-/// A tree with no operator source dir must not inherit the host's operator
-/// anchors: the root namespace masks that host dir with an empty one. The host
-/// anchor is planted on a tmpfs inside an outer user namespace, so the test is
-/// not vacuous on a host whose own operator dir is empty.
-#[test]
-fn root_namespace_masks_host_dirs_the_tree_lacks() {
-    skip_unless_trust!();
-    if !userns_available() {
-        skip("unprivileged user namespaces unavailable");
-        return;
-    }
-    if !host_default_dirs_bindable() {
-        eprintln!("SKIP: host p11-kit default source dirs absent");
-        return;
-    }
-    let scratch = Scratch::new("ns-mask");
-    let root = scratch.path().join("root");
-    let vendor = root.join("usr/share/pki/ca-trust-source");
-    copy_dir(&fixtures_source().join("trusted"), &vendor.join("anchors"));
-    copy_dir(&fixtures_source().join("distrusted"), &vendor.join("blocklist"));
-    assert!(!root.join("etc/pki/ca-trust/source").exists());
-
-    let extra = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/extra/toy-root-c.crt");
-    let script = "mount -t tmpfs none /etc/pki/ca-trust/source \
-        && mkdir /etc/pki/ca-trust/source/anchors \
-        && cp \"$1\" /etc/pki/ca-trust/source/anchors/ \
-        && exec \"$2\" generate --root \"$3\"";
-    let out = Command::new("unshare")
-        .args(["-Urm", "sh", "-c", script, "sh"])
-        .arg(&extra)
-        .arg(BIN)
-        .arg(&root)
-        .output()
-        .expect("spawn unshare");
-    assert!(
-        out.status.success(),
-        "root/namespace generate failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let live = root.join("var/lib/ca-trust/live");
-    assert_eq!(
-        count_certs(&live.join("ca-roots.pem")),
-        2,
-        "the host operator anchor leaked into the staged store"
-    );
 }
 
 fn fake_trust(scratch: &Scratch, body: &str) -> PathBuf {

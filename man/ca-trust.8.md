@@ -50,7 +50,9 @@ push through.
     On a live system this **must run as root**, and it never drops privileges, so
     the trust bytes stay root-owned end to end. Running unprivileged without
     `--root` is refused. To build a store for a tree you own -- an image being
-    composed, say -- run it unprivileged with `--root`.
+    composed, say -- run it unprivileged with `--root`. As root, `--root` is
+    refused too: install into the tree with `pkg install --root`, whose trigger
+    builds the store inside it.
 
 `check`
 :   Verify that *live* resolves to a complete store, and print the id it resolves
@@ -61,11 +63,10 @@ push through.
 
 `--root` *DIR*
 :   Treat *DIR* as `/` for both sources and destination, instead of the running
-    system. How p11-kit is pointed at the relocated sources depends on privilege:
-    as root, `ca-trust` binds the staged source directories over the host
-    defaults in a private mount namespace; unprivileged, it writes a transient
-    p11-kit user configuration. Either way stock p11-kit needs no configuration
-    of its own.
+    system. Unprivileged only: `ca-trust` writes a transient p11-kit user
+    configuration naming the relocated sources, so stock p11-kit needs no
+    configuration of its own. p11-kit ignores user configuration as root, so
+    root with `--root` is refused rather than reading the host's anchors.
 
 `--force`
 :   (generate) Repoint *live* even when the freshly built store is identical to

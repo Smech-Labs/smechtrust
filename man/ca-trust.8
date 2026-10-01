@@ -44,7 +44,9 @@ it again with nothing changed does nothing\.
 On a live system this \f[B]must run as root\f[R], and it never drops privileges, so
 the trust bytes stay root\-owned end to end\. Running unprivileged without
 \f[CR]\-\-root\f[R] is refused\. To build a store for a tree you own \-\- an image being
-composed, say \-\- run it unprivileged with \f[CR]\-\-root\f[R]\.
+composed, say \-\- run it unprivileged with \f[CR]\-\-root\f[R]\. As root, \f[CR]\-\-root\f[R] is
+refused too: install into the tree with \f[CR]pkg install \-\-root\f[R], whose trigger
+builds the store inside it\.
 .TP
 \f[B]\f[CB]check\f[B]\f[R]
 Verify that \f[I]live\f[R] resolves to a complete store, and print the id it resolves
@@ -55,11 +57,10 @@ the current sources and fails if \f[I]live\f[R] is out of date\.
 .TP
 \f[B]\f[CB]\-\-root\f[B] \f[BI]DIR\f[B]\f[R]
 Treat \f[I]DIR\f[R] as \f[CR]/\f[R] for both sources and destination, instead of the running
-system\. How p11\-kit is pointed at the relocated sources depends on privilege:
-as root, \f[CR]ca\-trust\f[R] binds the staged source directories over the host
-defaults in a private mount namespace; unprivileged, it writes a transient
-p11\-kit user configuration\. Either way stock p11\-kit needs no configuration
-of its own\.
+system\. Unprivileged only: \f[CR]ca\-trust\f[R] writes a transient p11\-kit user
+configuration naming the relocated sources, so stock p11\-kit needs no
+configuration of its own\. p11\-kit ignores user configuration as root, so
+root with \f[CR]\-\-root\f[R] is refused rather than reading the host's anchors\.
 .TP
 \f[B]\f[CB]\-\-force\f[B]\f[R]
 (generate) Repoint \f[I]live\f[R] even when the freshly built store is identical to

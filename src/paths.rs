@@ -31,16 +31,6 @@ impl Paths {
     }
 }
 
-/// `(staged source dir, host default mountpoint)` pairs for the root `--root`
-/// mount-namespace bind: bind each staged dir over the host default p11-kit
-/// scans, so stock p11-kit reads the staged tree without any config.
-pub fn bind_pairs(root: &Path) -> io::Result<Vec<(PathBuf, PathBuf)>> {
-    Ok(source_dir_list()?
-        .into_iter()
-        .map(|d| (join_under(root, &d), PathBuf::from(&d)))
-        .collect())
-}
-
 /// The configured source dirs (absolute, leading `/`), from the environment
 /// override if set, else the compiled defaults.
 fn source_dir_list() -> io::Result<Vec<String>> {
@@ -100,18 +90,6 @@ mod tests {
             PathBuf::from("/stage/img/usr/share/pki/ca-trust-source")
         );
         assert_eq!(p.dest_base, PathBuf::from("/stage/img/var/lib/ca-trust"));
-    }
-
-    #[test]
-    fn bind_pairs_map_staged_over_host_default() {
-        let pairs = bind_pairs(Path::new("/stage")).unwrap();
-        assert_eq!(
-            pairs[1],
-            (
-                PathBuf::from("/stage/usr/share/pki/ca-trust-source"),
-                PathBuf::from("/usr/share/pki/ca-trust-source"),
-            )
-        );
     }
 
     #[test]
