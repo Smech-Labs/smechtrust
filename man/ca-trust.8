@@ -47,6 +47,10 @@ the trust bytes stay root\-owned end to end\. Running unprivileged without
 composed, say \-\- run it unprivileged with \f[CR]\-\-root\f[R]\. As root, \f[CR]\-\-root\f[R] is
 refused too: install into the tree with \f[CR]pkg install \-\-root\f[R], whose trigger
 builds the store inside it\.
+.IP
+Concurrent runs serialize on a flock(2) of \f[I]/var/lib/ca\-trust\f[R] itself (no
+lock file): a second \f[CR]generate\f[R] waits until the first finishes\.
+\f[CR]\-\-dry\-run\f[R] takes no lock\.
 .TP
 \f[B]\f[CB]check\f[B]\f[R]
 Verify that \f[I]live\f[R] resolves to a complete store, and print the id it resolves

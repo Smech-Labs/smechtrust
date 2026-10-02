@@ -72,6 +72,12 @@ Staging directories older than an hour are treated as crash leftovers and
 swept. The threshold sits well above any real run so a concurrent run's fresh
 stage is never removed.
 
+A non-dry `generate` serializes on an exclusive `flock` of the store directory
+itself, held from the sweep through the swap and gc, so a second run waits for
+the first; there is no lock file. Without it an earlier-started run could swap
+last and publish an older trust set, and with `--keep 0` one run's gc could
+delete the other's finalized store before it swapped. Dry runs take no lock.
+
 ### Store permissions
 
 `trust extract` writes its output directories `dr-xr-xr-x` and its files

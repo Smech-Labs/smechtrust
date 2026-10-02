@@ -54,6 +54,10 @@ push through.
     refused too: install into the tree with `pkg install --root`, whose trigger
     builds the store inside it.
 
+    Concurrent runs serialize on a flock(2) of */var/lib/ca-trust* itself (no
+    lock file): a second `generate` waits until the first finishes.
+    `--dry-run` takes no lock.
+
 `check`
 :   Verify that *live* resolves to a complete store, and print the id it resolves
     to. Never writes anything. With `--strict` it also recomputes the store from
