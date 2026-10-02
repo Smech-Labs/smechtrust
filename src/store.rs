@@ -51,6 +51,15 @@ impl Store {
         }
     }
 
+    /// Create the dest base (if missing) and block until this process holds an
+    /// exclusive flock on it, released when the returned fd drops.
+    pub fn lock(&self) -> io::Result<rustix::fd::OwnedFd> {
+        std::fs::create_dir_all(&self.dest_base)?;
+        let fd = self.open_dir_fd()?;
+        rustix::fs::flock(&fd, rustix::fs::FlockOperation::LockExclusive)?;
+        Ok(fd)
+    }
+
     /// Create the dest base (if missing) and a fresh, empty staging dir.
     pub fn new_stage(&self) -> io::Result<PathBuf> {
         std::fs::create_dir_all(&self.dest_base)?;
@@ -364,6 +373,27 @@ mod tests {
         std::fs::write(dir.join("certs/a.0"), b"x").unwrap();
         std::fs::write(dir.join("openssl/a.0"), b"x").unwrap();
         id.to_string()
+    }
+
+    #[test]
+    fn a_second_lock_blocks_until_the_first_is_released() {
+        let base = scratch("lock").join("var/lib/ca-trust");
+        let held = Store::new(&base).lock().unwrap();
+        assert!(base.is_dir(), "lock must create the dest base");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter_base = base.clone();
+        let waiter = std::thread::spawn(move || {
+            let _fd = Store::new(&waiter_base).lock().unwrap();
+            tx.send(()).unwrap();
+        });
+
+        let wait = rx.recv_timeout(Duration::from_millis(300));
+        assert!(wait.is_err(), "second lock was acquired while the first was held");
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("second lock never acquired after the first was released");
+        waiter.join().unwrap();
     }
 
     #[test]

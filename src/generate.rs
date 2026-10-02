@@ -47,10 +47,13 @@ pub fn run(opts: &Options) -> io::Result<Outcome> {
 
     let store = Store::new(&paths.dest_base);
     let dry_stage;
+    // Held to the end of run: an earlier run swapping last would publish an older trust set.
+    let _lock;
     let stage = if opts.dry_run {
         dry_stage = TempDir::new("ca-trust-dry-run")?;
         dry_stage.path().to_path_buf()
     } else {
+        _lock = store.lock()?;
         store.sweep_stale_stages()?;
         store.new_stage()?
     };
