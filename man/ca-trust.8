@@ -14,76 +14,113 @@ ca\-trust \- build the system TLS CA trust store
 
 .SH "DESCRIPTION"
 .PP
-\f[CR]ca\-trust\f[R] builds the trust store that TLS clients read, and publishes it in
-one step\. It does no certificate parsing of its own: p11\-kit is the trust
-authority, and \f[CR]ca\-trust\f[R] execs trust(1) to do the extraction\. What it owns is
-the part p11\-kit does not \-\- deciding when the store needs rebuilding, and
-swapping it into place so that nothing ever reads a half\-written store\.
+Every TLS client on the system reads the same set of trusted CA certificates\.
+That set is built from a few source directories, and somebody has to rebuild
+it whenever those change\. If the rebuild dies halfway, or a reader catches it
+halfway, you get a system that trusts nothing, or trusts the wrong things\.
+That's bad\.
 .PP
-Output is content\-addressed\. Each build lands in
-\f[I]/var/lib/ca\-trust/store\-<id>/\f[R], where \f[I]<id>\f[R] is a digest of the tree, and
-the \f[I]live\f[R] symlink is repointed onto it with a rename, which POSIX makes
-atomic\. Readers therefore flip from the old store to the new one in a single
-step\. Every failure path before that rename leaves the previous \f[I]live\f[R]
-untouched, so a broken run is a no\-op rather than a broken trust store\.
+\f[CR]ca\-trust\f[R] is that rebuild, and it publishes the result in one step\. It does
+no certificate parsing of its own\. p11\-kit is the trust authority, and
+\f[CR]ca\-trust\f[R] execs trust(1) to do the extraction\. What \f[CR]ca\-trust\f[R] owns is the
+part p11\-kit doesn't: deciding when the store needs rebuilding, and swapping
+it into place so that nothing ever reads a half\-written store\.
+
+.SS "How does the swap work?"
+.PP
+Each build lands in its own directory, \f[I]/var/lib/ca\-trust/store\-<id>/\f[R]\. The
+\f[I]<id>\f[R] is a sha256 digest of the tree itself, so the name is the content\.
+Then the \f[I]live\f[R] symlink is repointed onto it with a rename, which POSIX makes
+atomic\. A reader either sees the old store or the new one\. Never a mix\.
+.PP
+Everything that can fail happens before that rename\. If any of it fails,
+\f[I]live\f[R] stays where it was, so a broken run is a no\-op rather than a broken
+trust store\.
 .PP
 Because the id is the content, a rebuild that produces the same bytes is
-recognised as such: \f[CR]generate\f[R] reports \f[CR]unchanged\f[R] and does not move \f[I]live\f[R]\.
+recognised as such\. \f[CR]generate\f[R] reports \f[CR]unchanged\f[R] and leaves \f[I]live\f[R] alone\.
+
+.SS "What if the result is empty?"
 .PP
-An empty or incomplete result is refused rather than published\. That is the
-signature of a misfired source redirect, and it is not something \f[CR]\-\-force\f[R] can
-push through\.
+Then it's refused, not published\. An empty or incomplete store is the
+signature of a misfired source redirect, and pushing it live would make every
+TLS connection on the box fail\. Not even \f[CR]\-\-force\f[R] gets it through\.
+.PP
+A complete store has all three outputs listed under FILES, and none of them
+empty\.
+
+.SS "Do I need root?"
+.PP
+On a live system, yes\. \f[CR]generate\f[R] must run as root, and it never drops
+privileges, so the trust bytes stay root\-owned end to end\. Running it
+unprivileged without \f[CR]\-\-root\f[R] is refused:
+.RS
+.PP
+.nf
+ca\-trust: must run as root to build the live trust store; pass \-\-root <dir>
+to build a staged tree unprivileged
+.fi
+.RE
+.PP
+To build a store for a tree you own \-\- an image being composed, say \-\- run
+it unprivileged, with \f[CR]\-\-root\f[R]\. As root, \f[CR]\-\-root\f[R] is refused too\. p11\-kit
+ignores user configuration as root, so it would read the host's certificates
+instead of the tree's\. To get a store into a tree as root, install into it
+with \f[CR]pkg install \-\-root\f[R], whose trigger builds the store inside it\.
+.PP
+\f[CR]check\f[R] without \f[CR]\-\-strict\f[R] only reads, so anyone can run it\. \f[CR]check \-\-strict\f[R]
+recomputes the store, so the same rules as for \f[CR]generate\f[R] apply\.
 
 .SH "COMMANDS"
 .TP
 \f[B]\f[CB]generate\f[B]\f[R]
 Extract anchors via p11\-kit and atomically repoint \f[I]live\f[R]\. Run it after
-changing anything under the source directories listed in \f[B]FILES\f[R]; running
+changing anything under the source directories listed in FILES\. Running
 it again with nothing changed does nothing\.
 .IP
-On a live system this \f[B]must run as root\f[R], and it never drops privileges, so
-the trust bytes stay root\-owned end to end\. Running unprivileged without
-\f[CR]\-\-root\f[R] is refused\. To build a store for a tree you own \-\- an image being
-composed, say \-\- run it unprivileged with \f[CR]\-\-root\f[R]\. As root, \f[CR]\-\-root\f[R] is
-refused too: install into the tree with \f[CR]pkg install \-\-root\f[R], whose trigger
-builds the store inside it\.
+It prints one line saying what happened, for example
+\f[CR]swapped: live \-> store\-<id> (newly built)\f[R], or
+\f[CR]unchanged: live already store\-<id>\f[R]\.
 .IP
-Concurrent runs serialize on a flock(2) of \f[I]/var/lib/ca\-trust\f[R] itself (no
-lock file): a second \f[CR]generate\f[R] waits until the first finishes\.
-\f[CR]\-\-dry\-run\f[R] takes no lock\.
+Concurrent runs serialize on a flock(2) of \f[I]/var/lib/ca\-trust\f[R] itself\.
+There's no lock file\. A second \f[CR]generate\f[R] waits until the first finishes,
+because a run that swapped last with an older trust set would undo the
+newer one\. \f[CR]\-\-dry\-run\f[R] takes no lock\.
 .TP
 \f[B]\f[CB]check\f[B]\f[R]
-Verify that \f[I]live\f[R] resolves to a complete store, and print the id it resolves
-to\. Never writes anything\. With \f[CR]\-\-strict\f[R] it also recomputes the store from
-the current sources and fails if \f[I]live\f[R] is out of date\.
+Verify that \f[I]live\f[R] resolves to a complete store, and print the id it
+resolves to\. It never writes anything\. With \f[CR]\-\-strict\f[R] it also recomputes
+the store from the current sources, and fails if \f[I]live\f[R] is out of date\.
 
 .SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-root\f[B] \f[BI]DIR\f[B]\f[R]
-Treat \f[I]DIR\f[R] as \f[CR]/\f[R] for both sources and destination, instead of the running
-system\. Unprivileged only: \f[CR]ca\-trust\f[R] writes a transient p11\-kit user
-configuration naming the relocated sources, so stock p11\-kit needs no
-configuration of its own\. p11\-kit ignores user configuration as root, so
-root with \f[CR]\-\-root\f[R] is refused rather than reading the host's anchors\.
+Treat \f[I]DIR\f[R] as \f[CR]/\f[R] for both sources and destination, instead of the
+running system\. Unprivileged only\. \f[CR]ca\-trust\f[R] writes a transient p11\-kit
+user configuration naming the relocated sources, so stock p11\-kit needs no
+configuration of its own\. As root this is refused, since p11\-kit would
+ignore that configuration and read the host's anchors\.
 .TP
 \f[B]\f[CB]\-\-force\f[B]\f[R]
-(generate) Repoint \f[I]live\f[R] even when the freshly built store is identical to
-the one already live\. It does not relax the completeness check\.
+(generate) Repoint \f[I]live\f[R] even when the freshly built store is identical
+to the one already live\. It doesn't relax the completeness check\.
 .TP
 \f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
-(generate) Compute the store id, report whether a real run would swap, and
-write nothing\.
+(generate) Build the store in a temporary directory, compute its id,
+report whether a real run would swap, and write nothing under
+\f[I]/var/lib/ca\-trust\f[R]\.
 .TP
 \f[B]\f[CB]\-\-keep\f[B] \f[BI]N\f[B]\f[R]
-(generate) Retain \f[I]N\f[R] previous store directories for rollback, newest first;
-the live store is always kept and does not count against \f[I]N\f[R]\. Default \f[CR]1\f[R]\.
+(generate) Keep the \f[I]N\f[R] most recently modified previous store directories
+around for rollback\. The live store is always kept, and doesn't count
+against \f[I]N\f[R]\. Default \f[CR]1\f[R]\.
 .TP
 \f[B]\f[CB]\-\-strict\f[B]\f[R]
-(check) Also recompute the store from the current sources and fail if it
-differs from what is live \-\- that is, if the store is stale\.
+(check) Also recompute the store from the current sources, and fail if it
+differs from what is live\. In other words: fail if the store is stale\.
 .TP
 \f[B]\f[CB]\-h\f[B], \f[CB]\-\-help\f[B]\f[R]
-Print usage and exit\.
+Print usage and exit\. Running \f[CR]ca\-trust\f[R] with no arguments does the same\.
 .TP
 \f[B]\f[CB]\-V\f[B], \f[CB]\-\-version\f[B]\f[R]
 Print the program name and version and exit\. Accepted before or after a
@@ -92,15 +129,17 @@ subcommand\.
 .SH "EXIT STATUS"
 .TP
 \f[B]\f[CB]0\f[B]\f[R]
-Success\. For \f[CR]check\f[R]: \f[I]live\f[R] exists and is complete, and with \f[CR]\-\-strict\f[R] also
-up to date\.
+Success\. For \f[CR]check\f[R]: \f[I]live\f[R] exists and is complete, and with \f[CR]\-\-strict\f[R]
+it's also up to date\.
 .TP
 \f[B]\f[CB]1\f[B]\f[R]
-Failure; the reason is printed to standard error\. For \f[CR]check\f[R] this covers a
-missing, dangling or incomplete \f[I]live\f[R] as well as a \f[CR]\-\-strict\f[R] run finding
-the store stale\.
+Failure, with the reason on standard error\. For \f[CR]check\f[R] this covers a
+missing, dangling or incomplete \f[I]live\f[R], as well as a \f[CR]\-\-strict\f[R] run that
+finds the store stale\.
 
 .SH "FILES"
+
+.SS "Sources"
 .TP
 \f[B]\f[BI]/usr/share/pki/ca\-trust\-source/anchors/\f[B]\f[R]
 Certificates to trust, shipped by the distribution\.
@@ -113,12 +152,14 @@ Certificates the administrator adds\.
 .TP
 \f[B]\f[BI]/etc/pki/ca\-trust/source/blocklist/\f[B]\f[R]
 Certificates the administrator rejects\.
-.IP
+.PP
 These four are p11\-kit\-trust's own compiled\-in source directories, operator
 before vendor, so on a live root system p11\-kit finds them with no
-configuration at all\. Whether a distribution populates them with real files
-or with symlinks out of its own CA package is that package's business, not
-this tool's\.
+configuration at all\. Whether a distribution fills them with real files or
+with symlinks out of its own CA package is that package's business, not this
+tool's\.
+
+.SS "Output"
 .TP
 \f[B]\f[BI]/var/lib/ca\-trust/store\-<id>/\f[B]\f[R]
 A built store, named for the digest of its own contents\.
@@ -139,28 +180,32 @@ Anchors plus the reject list, in OpenSSL's directory format\.
 .TP
 \f[B]\f[CB]CA_TRUST_SOURCE_DIRS\f[B]\f[R]
 Colon\-separated list of absolute source directories, replacing the
-compiled\-in defaults above\. For a p11\-kit built with different defaults, and
-for testing\. A relative entry is an error\.
+compiled\-in defaults above\. For a p11\-kit built with different defaults,
+and for testing\. A relative entry is an error\.
 .TP
 \f[B]\f[CB]CA_TRUST_TRUST_BIN\f[B]\f[R]
-The p11\-kit \f[CR]trust\f[R] executable to run\. Defaults to \f[CR]/usr/bin/trust\f[R];
+The p11\-kit \f[CR]trust\f[R] executable to run\. Defaults to \f[CR]/usr/bin/trust\f[R]\.
 \f[CR]PATH\f[R] is not searched\.
 .TP
 \f[B]\f[CB]CA_TRUST_MODULE\f[B]\f[R]
 Path to the \f[CR]p11\-kit\-trust\.so\f[R] module, for the unprivileged \f[CR]\-\-root\f[R] path
-where a p11\-kit user configuration is written\.
-.PP
-These overrides are trusted like the rest of the caller's environment: a
-caller who sets them for root is already root\. Package triggers run ca\-trust
-with a fixed environment, so a trigger never carries them\.
+where a p11\-kit user configuration is written\. Used when it exists;
+otherwise the usual module locations are tried\.
 .TP
 \f[B]\f[CB]SOURCE_DATE_EPOCH\f[B]\f[R]
-Passed through to trust(1) for reproducible output\. The extraction otherwise
-runs with a cleared environment\.
+Passed through to trust(1) for reproducible output\.
+.PP
+The extraction otherwise runs with a cleared environment: only \f[CR]PATH\f[R] is
+kept, and \f[CR]LC_ALL\f[R] is set to \f[CR]C\f[R]\.
+.PP
+The \f[CR]CA_TRUST_*\f[R] overrides are trusted like the rest of the caller's
+environment\. A caller who sets them for root is already root\. Package
+triggers run \f[CR]ca\-trust\f[R] with a fixed environment, so a trigger never carries
+them\.
 
 .SH "EXAMPLES"
 .PP
-Rebuild the system store after adding a certificate:
+You added a certificate and want the system to trust it:
 .RS
 .PP
 .nf
@@ -169,7 +214,7 @@ ca\-trust generate
 .fi
 .RE
 .PP
-Ask whether the store is up to date, without touching it:
+Is the store up to date? Ask without touching it:
 .RS
 .PP
 .nf
@@ -177,7 +222,16 @@ ca\-trust check \-\-strict
 .fi
 .RE
 .PP
-See what a rebuild would do:
+Without \f[CR]\-\-strict\f[R], \f[CR]check\f[R] only looks at \f[I]live\f[R]:
+.RS
+.PP
+.nf
+$ ca\-trust check
+ok: live \-> store\-749c128fb80aa630\.\.\.9c3ab9eda54dc8c3
+.fi
+.RE
+.PP
+See what a rebuild would do, without doing it:
 .RS
 .PP
 .nf
