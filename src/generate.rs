@@ -29,20 +29,14 @@ pub enum Outcome {
 pub fn run(opts: &Options) -> io::Result<Outcome> {
     let paths = Paths::resolve(&opts.root)?;
 
-    // Decide the redirect up front; the TempDir (user-config case only) must
-    // outlive the extraction, so keep it bound for the whole function.
-    let _guard;
-    let redirect = match choose_redirect(&opts.root)? {
-        Chosen::SystemDefault => {
-            _guard = None;
-            Redirect::SystemDefault
+    // The TempDir must outlive the extraction, so `cfg` stays bound for the whole function.
+    let cfg = choose_redirect(&opts.root)?;
+    let redirect = match &cfg {
+        Some(d) => {
+            p11config::prepare(d.path(), &paths.source_roots)?;
+            Redirect::UserConfig(d.path().to_path_buf())
         }
-        Chosen::UserConfig(cfg) => {
-            p11config::prepare(cfg.path(), &paths.source_roots)?;
-            let home = cfg.path().to_path_buf();
-            _guard = Some(cfg);
-            Redirect::UserConfig(home)
-        }
+        None => Redirect::SystemDefault,
     };
 
     let store = Store::new(&paths.dest_base);
@@ -107,21 +101,17 @@ fn gc_best_effort(store: &Store, keep: usize) -> bool {
     }
 }
 
-enum Chosen {
-    SystemDefault,
-    UserConfig(TempDir),
-}
-
 /// `getuid` (not `geteuid`) mirrors p11-kit's own gate on honouring user config.
 /// Root with `--root` is refused: p11-kit ignores user config as root, and
 /// binding the staged source dirs over the host's lets their relative
 /// `anchors -> ../../ca-certs/trusted` links resolve to the HOST's certs.
-fn choose_redirect(root: &Path) -> io::Result<Chosen> {
+/// `Some` holds the user p11-kit config dir; `None` means p11-kit's system default.
+fn choose_redirect(root: &Path) -> io::Result<Option<TempDir>> {
     let is_root = rustix::process::getuid().is_root();
     let live = root == Path::new("/");
 
     match (is_root, live) {
-        (true, true) => Ok(Chosen::SystemDefault),
+        (true, true) => Ok(None),
         (true, false) => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "as root, --root would read the host's certificates rather than the tree's; \
@@ -133,7 +123,7 @@ fn choose_redirect(root: &Path) -> io::Result<Chosen> {
             "must run as root to build the live trust store; \
              pass --root <dir> to build a staged tree unprivileged",
         )),
-        (false, false) => Ok(Chosen::UserConfig(TempDir::new("ca-trust-p11cfg")?)),
+        (false, false) => Ok(Some(TempDir::new("ca-trust-p11cfg")?)),
     }
 }
 
