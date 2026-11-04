@@ -37,7 +37,7 @@ fn source_dir_list() -> io::Result<Vec<String>> {
     parse_source_dirs(std::env::var("CA_TRUST_SOURCE_DIRS").ok().as_deref())
 }
 
-/// A relative entry would become a relative bind target, so it is refused.
+/// Entries must be absolute: join_under and the module config both assume a leading /.
 fn parse_source_dirs(var: Option<&str>) -> io::Result<Vec<String>> {
     match var {
         Some(v) if !v.is_empty() => v
