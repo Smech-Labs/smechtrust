@@ -488,6 +488,18 @@ mod tests {
     }
 
     #[test]
+    fn sweep_keeps_a_fresh_live_tmp_link() {
+        let base = scratch("sweep-live-tmp-fresh");
+        let store = Store::new(&base);
+        make_store(&base, "aaa");
+        std::os::unix::fs::symlink("store-aaa", base.join("live.tmp-inflight")).unwrap();
+
+        store.sweep_stale_stages().unwrap();
+        assert!(std::fs::symlink_metadata(base.join("live.tmp-inflight")).is_ok());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn sweep_entry_tolerates_an_entry_that_vanished() {
         let base = scratch("sweep-vanished");
         let future = SystemTime::now() + Duration::from_secs(60);
