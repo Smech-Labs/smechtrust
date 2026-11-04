@@ -462,3 +462,55 @@ fn version_flag_is_accepted_after_a_subcommand() {
         format!("ca-trust {}\n", env!("CARGO_PKG_VERSION"))
     );
 }
+
+fn assert_nothing_published(dest: &Path) {
+    let left: Vec<String> = sorted_entries(dest)
+        .into_iter()
+        .filter(|n| n.starts_with("store-") || n.starts_with(".stage-") || n == "live")
+        .collect();
+    assert_eq!(left, Vec::<String>::new(), "rejected run wrote under {}", dest.display());
+}
+
+#[test]
+fn root_unsafe_for_the_p11kit_config_is_rejected_and_writes_nothing() {
+    if running_as_root() {
+        eprintln!("SKIP: running as root");
+        return;
+    }
+    let scratch = Scratch::new("unsafe-root");
+    let trust = fake_trust(&scratch, "exit 0");
+    for name in ["stage,paths=evil", "stage evil"] {
+        let root = scratch.path().join(name);
+        copy_dir(&fixtures_source().join("trusted"), &root.join("usr/share/pki/ca-trust-source/anchors"));
+        let out = Command::new(BIN)
+            .args(["generate", "--root", root.to_str().unwrap()])
+            .env("CA_TRUST_TRUST_BIN", &trust)
+            .output()
+            .expect("spawn ca-trust");
+        assert!(!out.status.success(), "{name:?} was accepted");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("path unsafe for p11-kit config"), "{name:?}: {stderr}");
+        assert_nothing_published(&root.join("var/lib/ca-trust"));
+    }
+}
+
+#[test]
+fn relative_source_dir_is_rejected_and_writes_nothing() {
+    if running_as_root() {
+        eprintln!("SKIP: running as root");
+        return;
+    }
+    let scratch = Scratch::new("rel-source");
+    let root = make_root(&scratch);
+    let trust = fake_trust(&scratch, "exit 0");
+    let out = Command::new(BIN)
+        .args(["generate", "--root", root.to_str().unwrap()])
+        .env("CA_TRUST_TRUST_BIN", &trust)
+        .env("CA_TRUST_SOURCE_DIRS", "usr/share/pki/ca-trust-source")
+        .output()
+        .expect("spawn ca-trust");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("is not an absolute path"), "{stderr}");
+    assert_nothing_published(&root.join("var/lib/ca-trust"));
+}
