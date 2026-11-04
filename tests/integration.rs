@@ -514,3 +514,74 @@ fn relative_source_dir_is_rejected_and_writes_nothing() {
     assert!(stderr.contains("is not an absolute path"), "{stderr}");
     assert_nothing_published(&root.join("var/lib/ca-trust"));
 }
+
+/// A `trust` stand-in that writes a minimal complete store, so the run reaches the publish step.
+fn fake_complete_trust(scratch: &Scratch) -> PathBuf {
+    fake_trust(
+        scratch,
+        r#"for a; do d=$a; done
+case "$*" in *pem-bundle*) echo x > "$d" ;; *) mkdir "$d" && echo x > "$d/c" ;; esac"#,
+    )
+}
+
+fn hold_dest_lock(dest: &Path) -> std::fs::File {
+    std::fs::create_dir_all(dest).unwrap();
+    let f = std::fs::File::open(dest).unwrap();
+    rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    f
+}
+
+#[test]
+fn generate_waits_for_the_dest_lock() {
+    if running_as_root() {
+        eprintln!("SKIP: running as root");
+        return;
+    }
+    let scratch = Scratch::new("lock-wait");
+    let root = make_root(&scratch);
+    let trust = fake_complete_trust(&scratch);
+    let dest = root.join("var/lib/ca-trust");
+    let lock = hold_dest_lock(&dest);
+
+    let mut child = Command::new(BIN)
+        .args(["generate", "--root", root.to_str().unwrap()])
+        .env("CA_TRUST_TRUST_BIN", &trust)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn ca-trust");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "generate finished while the lock was held");
+    assert_eq!(stages_left(&dest), Vec::<String>::new(), "staged before taking the lock");
+
+    drop(lock);
+    assert!(child.wait().unwrap().success());
+    assert!(dest.join("live").exists());
+}
+
+#[test]
+fn dry_run_ignores_the_dest_lock() {
+    if running_as_root() {
+        eprintln!("SKIP: running as root");
+        return;
+    }
+    let scratch = Scratch::new("lock-dry");
+    let root = make_root(&scratch);
+    let trust = fake_complete_trust(&scratch);
+    let _lock = hold_dest_lock(&root.join("var/lib/ca-trust"));
+
+    let mut child = Command::new(BIN)
+        .args(["generate", "--root", root.to_str().unwrap(), "--dry-run"])
+        .env("CA_TRUST_TRUST_BIN", &trust)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn ca-trust");
+    for _ in 0..100 {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success());
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    panic!("dry run blocked on the dest lock");
+}
