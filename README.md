@@ -1,3 +1,5 @@
+> **Archived.** SSINCL is closed as a standalone project and this repository is read-only. It is not deleted. Please read [ARCHIVED.md](ARCHIVED.md).
+
 # ca-trust
 
 Builds the system's TLS CA trust store. It runs `p11-kit trust extract` over the
